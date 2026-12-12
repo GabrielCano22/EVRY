@@ -4,14 +4,18 @@ import { BottomSheet } from '../ui/bottom-sheet';
 import { AppIcon } from '../ui/icon';
 import { PrimaryButton, textStyles } from '../ui/components';
 import { theme } from '../ui/theme';
-import { formatDuration } from './format-rest';
-import type { LocalWorkout } from './workout-domain';
+import { distanceText, formatCardioDuration } from './measurement-units';
+import { WorkoutMetrics } from './WorkoutMetrics';
+import { isCompletedSet, type LocalWorkout } from './workout-domain';
 import type { ExerciseInsight } from './use-exercise-insights';
 
 export interface SessionSummaryExercise {
   id: string;
   name: string;
   bestWeightKg: number | null;
+  durationS?: number;
+  distanceM?: number;
+  bodyWeightKg?: number;
   bestReps: number | null;
   previousBestWeightKg: number | null;
   record: boolean;
@@ -38,13 +42,15 @@ function bestWeight(values: readonly (number | null)[]): number | null {
  */
 export function buildSessionSummary(
   workout: LocalWorkout,
-  info: Map<string, { name: string }>,
+  info: Map<string, { name: string; category?: string | null; muscleGroup?: string | null }>,
   insights: Record<string, ExerciseInsight>,
   now = Date.now(),
 ): SessionSummary {
-  const completed = workout.sets.filter((set) => set.completedAt !== null
-    && setTypeOf(set) !== 'WARMUP'
-    && ((set.reps ?? 0) > 0 || (set.durationS ?? 0) > 0));
+  const completed = workout.sets.filter((set) => {
+    const exercise = info.get(set.exerciseId);
+    const cardio = exercise?.category?.toUpperCase() === 'CARDIO' || exercise?.muscleGroup === 'CARDIO';
+    return setTypeOf(set) !== 'WARMUP' && isCompletedSet(set, cardio ? true : undefined);
+  });
   const volumeKg = completed.reduce((total, set) => total + (set.weightKg ?? 0) * (set.reps ?? 0), 0);
   const ids = [...new Set(completed.map((set) => set.exerciseId))];
   const exercises = ids.map((id) => {
@@ -56,7 +62,13 @@ export function buildSessionSummary(
       if (best.weight === null || set.weightKg > best.weight) return { weight: set.weightKg, reps: set.reps };
       return best;
     }, { weight: null, reps: null });
+    const durationS = sets.reduce((total, set) => total + (set.durationS ?? 0), 0);
+    const distanceM = sets.reduce((total, set) => total + (set.distanceM ?? 0), 0);
+    const bodyWeightKg = workout.exerciseBodyWeightsKg?.[id];
     return {
+      ...(durationS > 0 ? { durationS } : {}),
+      ...(distanceM > 0 ? { distanceM } : {}),
+      ...(bodyWeightKg != null ? { bodyWeightKg } : {}),
       id,
       name: info.get(id)?.name ?? 'Ejercicio',
       bestWeightKg: sessionBest,
@@ -82,7 +94,9 @@ export function SessionSummarySheet({ summary, onClose }: {
   return <BottomSheet
     footer={<PrimaryButton onPress={onClose}>Hecho</PrimaryButton>}
     onClose={onClose}
-    subtitle="Guardada en este dispositivo; se sincronizará al reconectar."
+    subtitle={summary?.exercises.some((exercise) => exercise.distanceM != null || exercise.bodyWeightKg != null)
+      ? 'Sesión guardada. La distancia y el peso corporal por ejercicio quedan en este dispositivo.'
+      : 'Sesión guardada en este dispositivo.'}
     title="Sesión completada"
     visible={summary !== null}
   >
@@ -94,11 +108,7 @@ export function SessionSummarySheet({ summary, onClose }: {
         <Text style={styles.heroTitle}>{summary.name}</Text>
         <Text style={textStyles.muted}>Buen trabajo. Esto es lo que registraste.</Text>
       </View>
-      <View style={styles.metrics}>
-        <Metric label="Duración" value={formatDuration(summary.durationMs)} />
-        <Metric label="Volumen" value={`${summary.volumeKg.toLocaleString('es-CO', { maximumFractionDigits: 1 })} kg`} />
-        <Metric label="Series" value={String(summary.completedSets)} />
-      </View>
+      <WorkoutMetrics durationMs={summary.durationMs} volumeKg={summary.volumeKg} completedSets={summary.completedSets} />
       {summary.records > 0 ? <View style={styles.records}>
         <View style={styles.recordsHeader}>
           <AppIcon color={theme.colors.warning} name="emoji_events" size={19} />
@@ -113,24 +123,20 @@ export function SessionSummarySheet({ summary, onClose }: {
         Sin récords nuevos hoy. La sesión quedó guardada y cuenta para tu progreso.
       </Text>}
       {summary.exercises.length > 0 ? <View style={styles.exerciseList}>
-        <Text style={styles.exerciseListTitle}>Mejor serie por ejercicio</Text>
+        <Text style={styles.exerciseListTitle}>Resumen por ejercicio</Text>
         {summary.exercises.map((exercise) => <View key={exercise.id} style={styles.exerciseRow}>
           <Text numberOfLines={1} style={styles.exerciseName}>{exercise.name}</Text>
           <Text style={styles.exerciseValue}>
-            {exercise.bestWeightKg !== null ? `${exercise.bestWeightKg} kg` : 'Sin peso'}
-            {exercise.bestReps !== null ? ` × ${exercise.bestReps}` : ''}
+            {exercise.durationS != null ? formatCardioDuration(exercise.durationS) :
+              exercise.bestWeightKg !== null ? `${exercise.bestWeightKg} kg` : exercise.bodyWeightKg != null ? 'Sin lastre' : 'Sin peso'}
+            {exercise.distanceM != null ? ` · ${distanceText(exercise.distanceM)}` : ''}
+            {exercise.bestReps !== null ? ` · ${exercise.bestReps}` : ''}
+            {exercise.bodyWeightKg != null ? ` · corporal: ${exercise.bodyWeightKg.toLocaleString('es-CO', { maximumFractionDigits: 2 })} kg` : ''}
           </Text>
         </View>)}
       </View> : null}
     </View> : null}
   </BottomSheet>;
-}
-
-function Metric({ label, value }: { label: string; value: string }) {
-  return <View style={styles.metric}>
-    <Text style={styles.metricLabel}>{label}</Text>
-    <Text numberOfLines={1} style={styles.metricValue}>{value}</Text>
-  </View>;
 }
 
 const styles = StyleSheet.create({
@@ -146,16 +152,6 @@ const styles = StyleSheet.create({
     width: 58,
   },
   heroTitle: { color: theme.colors.text, fontSize: 21, fontWeight: '800', letterSpacing: -0.4, textAlign: 'center' },
-  metrics: { flexDirection: 'row', gap: theme.spacing.sm },
-  metric: {
-    backgroundColor: theme.colors.surfaceHigh,
-    borderRadius: theme.radii.lg,
-    flex: 1,
-    gap: 3,
-    padding: 10,
-  },
-  metricLabel: { color: theme.colors.textMuted, fontSize: 10, fontWeight: '700', letterSpacing: 0.4, textTransform: 'uppercase' },
-  metricValue: { color: theme.colors.text, fontSize: 16, fontVariant: ['tabular-nums'], fontWeight: '800' },
   records: { backgroundColor: theme.colors.warningSoft, borderRadius: theme.radii.lg, gap: 6, padding: theme.spacing.md },
   recordsHeader: { alignItems: 'center', flexDirection: 'row', gap: 6 },
   recordsTitle: { color: theme.colors.warning, fontSize: 15, fontWeight: '800' },

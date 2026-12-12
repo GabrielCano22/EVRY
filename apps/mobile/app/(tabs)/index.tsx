@@ -11,6 +11,7 @@ import {
 } from '@/src/db/database';
 import { useSessionStore } from '@/src/auth/session-store';
 import { useTrainingStore } from '@/src/training/training-store';
+import { isCompletedSet } from '@/src/training/workout-domain';
 import { useSupplementsStore } from '@/src/supplements/store';
 import {
   dismissSupplementsOnboarding,
@@ -103,14 +104,15 @@ export default function HomeScreen() {
   const visibleReviews = reviewsFailed ? [] : reviews;
   const visibleDrafts = draftsFailed ? [] : drafts;
   const hasPending = visibleReviews.length > 0 || visibleDrafts.length > 0;
+  const completedSets = activeWorkout?.sets.filter((set) => isCompletedSet(set)).length ?? 0;
 
   return (
     <Screen>
       <View style={styles.header}>
         <View style={styles.headerCopy}>
           <Text style={styles.eyebrow}>HOY</Text>
-          <Text accessibilityRole="header" style={styles.greeting}>Hola, {user?.name ?? 'atleta'}</Text>
-          <Text style={textStyles.muted}>Tu entrenamiento y tus series quedan disponibles incluso sin conexión.</Text>
+          <Text accessibilityRole="header" style={[styles.greeting, activeWorkout && styles.greetingInSession]}>Hola, {user?.name ?? 'atleta'}</Text>
+          {!activeWorkout ? <Text style={textStyles.muted}>Puedes registrar tu entrenamiento incluso sin conexión.</Text> : null}
         </View>
         <Avatar name={user?.name ?? 'EVRY'} size={48} />
       </View>
@@ -143,7 +145,7 @@ export default function HomeScreen() {
         </View>
         <Text style={styles.heroTitle}>{activeWorkout ? activeWorkout.name : '¿Lista para entrenar?'}</Text>
         <Text style={textStyles.muted}>
-          {activeWorkout ? `${activeWorkout.sets.length} series${localSaveState === 'saving' ? ' · guardando cambios…' : localSaveState === 'failed' ? ' · último cambio no guardado' : ' guardadas localmente'}` : 'Inicia una sesión libre y registra tus series.'}
+          {activeWorkout ? `${completedSets} de ${activeWorkout.sets.length} series completadas${localSaveState === 'saving' ? ' · guardando cambios…' : localSaveState === 'failed' ? ' · último cambio no guardado' : ''}` : 'Inicia una sesión libre y registra tus series.'}
         </Text>
         <PrimaryButton
           disabled={!trainingReady || localSaveState === 'saving'}
@@ -154,7 +156,7 @@ export default function HomeScreen() {
         </PrimaryButton>
       </Card>
 
-      {supplementsReady && supplements.length === 0 && !supplementsDismissed ? (
+      {!activeWorkout && supplementsReady && supplements.length === 0 && !supplementsDismissed ? (
         <Card style={styles.supplementCard}>
           <View style={styles.pendingHeader}>
             <AppIcon color={theme.colors.success} name="medication" size={20} />
@@ -242,6 +244,7 @@ const styles = StyleSheet.create({
   headerCopy: { flex: 1, gap: 4 },
   eyebrow: { color: theme.colors.primary, fontSize: 11, fontWeight: '800', letterSpacing: 1.2 },
   greeting: { color: theme.colors.text, fontSize: 30, fontWeight: '800', letterSpacing: -0.9 },
+  greetingInSession: { fontSize: 21, letterSpacing: -0.4 },
   statusRow: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacing.sm },
   notice: { padding: theme.spacing.md },
   noticeRow: { alignItems: 'flex-start', flexDirection: 'row', gap: theme.spacing.sm },

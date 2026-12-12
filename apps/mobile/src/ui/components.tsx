@@ -47,16 +47,19 @@ export function Screen({
 }: PropsWithChildren<{ scroll?: boolean; contentStyle?: StyleProp<ViewStyle>; padded?: boolean }>) {
   const insets = useContext(SafeAreaInsetsContext);
   const top = Math.max(insets?.top ?? 0, theme.spacing.sm);
-  const style = [styles.screen, padded && styles.screenPadded, { paddingTop: top + theme.spacing.sm }, contentStyle];
-  if (!scroll) return <View style={style}>{children}</View>;
+  const style = [styles.screen, padded && styles.screenPadded, { paddingTop: theme.spacing.sm }, contentStyle];
+  if (!scroll) return <View style={[styles.screen, padded && styles.screenPadded, { paddingTop: top + theme.spacing.sm }, contentStyle]}>{children}</View>;
+  // Keep the system status bar outside the scroll viewport, not inside its content padding.
   return (
-    <ScrollView
-      contentContainerStyle={style}
-      keyboardShouldPersistTaps="handled"
-      showsVerticalScrollIndicator={false}
-    >
-      {children}
-    </ScrollView>
+    <View testID="screen-viewport" style={[styles.screenFrame, { paddingTop: top }]}>
+      <ScrollView
+        contentContainerStyle={style}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+      >
+        {children}
+      </ScrollView>
+    </View>
   );
 }
 
@@ -423,13 +426,13 @@ export function Wordmark({ size = 34 }: { size?: number }) {
 }
 
 const syncLabels: Record<SyncQueueState, string> = {
-  pending: 'Guardado localmente',
+  pending: 'Guardado aquí · pendiente de sincronizar',
   syncing: 'Sincronizando',
-  synced: 'Sincronizado',
+  synced: 'Sincronización al día',
   requires_review: 'Requiere revisión',
 };
 
-export function SyncStatus({ state, localSaveState = 'saved' }: { state: SyncQueueState; localSaveState?: LocalSaveState }) {
+export function SyncStatus({ state, localSaveState = 'saved', compact = false }: { state: SyncQueueState; localSaveState?: LocalSaveState; compact?: boolean }) {
   const label = localSaveState === 'saving' ? 'Guardando en este dispositivo…'
     : localSaveState === 'failed' ? 'No se pudo guardar el último cambio' : syncLabels[state];
   const failed = localSaveState === 'failed' || state === 'requires_review';
@@ -437,7 +440,7 @@ export function SyncStatus({ state, localSaveState = 'saved' }: { state: SyncQue
     : localSaveState === 'saving' ? theme.colors.warning
       : state === 'synced' ? theme.colors.success : theme.colors.textMuted;
   return (
-    <View accessibilityRole="text" accessibilityLiveRegion="polite" style={styles.pill}>
+    <View accessibilityRole="text" accessibilityLiveRegion="polite" style={[styles.pill, compact && !failed && { backgroundColor: 'transparent', borderWidth: 0, paddingHorizontal: 0, paddingVertical: 2 }]}>
       <View style={[styles.dot, { backgroundColor: color }]} />
       <Text style={styles.pillText}>{label}</Text>
     </View>
@@ -468,6 +471,7 @@ export const textStyles = StyleSheet.create({
 } satisfies Record<string, TextStyle>);
 
 const styles = StyleSheet.create({
+  screenFrame: { flex: 1, backgroundColor: theme.colors.background },
   screen: {
     backgroundColor: theme.colors.background,
     flexGrow: 1,

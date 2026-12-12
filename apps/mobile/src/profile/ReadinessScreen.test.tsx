@@ -72,6 +72,7 @@ beforeEach(async () => {
     if (request.url.endsWith('/users/me')) return json({ id: userId, email: `${userId}@example.com`, name: userId,
       biologicalSex: 'PREFER_NOT_SAY', birthDate: null, goals: [], trackCycle: false,
       avgCycleLen: 28, avgPeriodLen: 5, createdAt: '2026-10-07T12:00:00.000Z' });
+    if (request.url.includes('/progress/overview')) return json({ summary: { sessionsCompleted: 0 } });
     sent.push(request);
     return transport(request);
   }) as typeof fetch;
@@ -83,7 +84,11 @@ beforeEach(async () => {
 afterEach(async () => { await cleanup(); await act(async () => { settleTransport.forEach(settle => settle()); });
   client.clear(); globalThis.fetch = originalFetch;
   jest.restoreAllMocks(); AppState.currentState = originalAppState; globalThis.setTimeout = originalSetTimeout; });
-const show = () => render(<QueryClientProvider client={client}><ProfileScreen /></QueryClientProvider>);
+const show = async () => {
+  const view = await render(<QueryClientProvider client={client}><ProfileScreen /></QueryClientProvider>);
+  await fireEvent.press(screen.getByRole('button', { name: 'Cómo te sientes hoy' }));
+  return view;
+};
 const press = async (name: string) => fireEvent.press(await screen.findByRole('button', { name }));
 const app = async (state: AppStateStatus) => act(async () => { AppState.currentState = state; appChange?.(state); });
 
@@ -172,6 +177,8 @@ it.each(['account', 'login-version'] as const)('isolates readiness from a previo
   const pending = deferred();
   transport = async () => pending.promise;
   await act(async () => { await signIn(mode === 'account' ? 'other-readiness-user' : 'readiness-user'); });
+  expect(screen.queryByText('Puntaje actual: 81/100')).toBeNull();
+  await press('Cómo te sientes hoy');
   await waitFor(() => expect(sent).toHaveLength(2));
   expect(screen.queryByText('Puntaje actual: 81/100')).toBeNull();
   expect(screen.getByText('Consultando readiness de hoy…')).toBeTruthy();
@@ -187,6 +194,8 @@ it.each(['account', 'login-version'] as const)('ignores a late readiness respons
   const oldRequest = sent[0];
   transport = async () => json({ ...dailyRecord, userId: mode === 'account' ? 'other-readiness-user' : 'readiness-user', score: 63 });
   await act(async () => { await signIn(mode === 'account' ? 'other-readiness-user' : 'readiness-user'); });
+  expect(screen.queryByText('Puntaje actual: 81/100')).toBeNull();
+  await press('Cómo te sientes hoy');
   expect(await screen.findByText('Puntaje actual: 63/100')).toBeTruthy();
   expect(oldRequest.signal.aborted).toBe(true);
   await act(async () => { pending.resolve(json(dailyRecord)); });
@@ -216,9 +225,10 @@ it('disables duplicate refreshes while a retry is pending and keeps the form usa
 it('recovers the actual day after multiple background days without discarding the profile draft', async () => {
   await show();
   await screen.findByText('Puntaje actual: 81/100');
-  await fireEvent.changeText(screen.getByLabelText('Nombre'), 'Perfil sin guardar');
   await press('Reducir Horas de sueño');
   expect(screen.getByLabelText('Valor de Horas de sueño')).toHaveTextContent('7.5');
+  await press('Ajustes de perfil');
+  await fireEvent.changeText(screen.getByLabelText('Nombre'), 'Perfil sin guardar');
   await app('background');
   now = Date.parse('2026-10-09T15:00:00.000Z');
   transport = async () => json(null);

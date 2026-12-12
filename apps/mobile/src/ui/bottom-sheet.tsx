@@ -11,18 +11,20 @@ import { theme } from './theme';
  * The inset context is optional: a sheet rendered outside a provider (tests,
  * isolated previews) simply reserves no extra space instead of crashing.
  */
-export function BottomSheet({ visible, title, subtitle, onClose, children, footer }: PropsWithChildren<{
+export function BottomSheet({ visible, title, subtitle, onClose, children, footer, contentScrollRef, scrollOptions }: PropsWithChildren<{
   visible: boolean;
   title: string;
   subtitle?: string;
   onClose: () => void;
   footer?: ReactNode;
+  contentScrollRef?: Parameters<typeof ScrollView>[0]['ref'];
+  scrollOptions?: Pick<Parameters<typeof ScrollView>[0], 'scrollEnabled' | 'scrollEventThrottle' | 'onScroll' | 'onLayout'>;
 }>) {
   const insets = useContext(SafeAreaInsetsContext);
   return (
     <Modal animationType="slide" onRequestClose={onClose} transparent visible={visible}>
       <View style={styles.container}>
-        <Pressable accessibilityLabel="Cerrar" accessibilityRole="button" onPress={onClose} style={styles.backdrop} />
+        <Pressable accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" onPress={onClose} style={styles.backdrop} />
         <View style={[styles.sheet, { paddingBottom: Math.max(insets?.bottom ?? 0, theme.spacing.lg) }]}>
           <View style={styles.handle} />
           <View style={styles.header}>
@@ -35,6 +37,8 @@ export function BottomSheet({ visible, title, subtitle, onClose, children, foote
             </Pressable>
           </View>
           <ScrollView
+            ref={contentScrollRef}
+            {...scrollOptions}
             contentContainerStyle={styles.content}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
@@ -90,9 +94,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     backgroundColor: theme.colors.surfaceHigh,
     borderRadius: theme.radii.full,
-    height: 38,
+    height: 48,
     justifyContent: 'center',
-    width: 38,
+    width: 48,
   },
   content: { gap: 12, paddingBottom: 16 },
   footer: { paddingTop: 4 },

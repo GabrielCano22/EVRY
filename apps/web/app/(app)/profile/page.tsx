@@ -55,7 +55,6 @@ function datosDesdeUsuario(usuario: User | UpdatedUser): DatosPerfil {
 function entradaActualizacion(datos: DatosPerfil): UserUpdateInput {
   const input: UserUpdateInput = {
     name: datos.name,
-    biologicalSex: datos.biologicalSex,
     goals: datos.goals,
     trackCycle: datos.trackCycle,
     avgCycleLen: datos.avgCycleLen,
@@ -131,32 +130,13 @@ function FormularioPerfil({ usuario }: { usuario: User }) {
           onChange={(evento) => setDatos((actual) => ({ ...actual, name: evento.target.value }))}
           error={erroresCampos?.name?.[0]}
         />
-        <label className="block w-full" htmlFor="sexo-registrado">
-          <span className="mb-sm block font-label-caps text-label-caps uppercase tracking-widest text-primary">
-            Sexo registrado
-          </span>
-          <select
-            id="sexo-registrado"
-            required
-            value={datos.biologicalSex}
-            onChange={(evento) => setDatos((actual) => ({
-              ...actual,
-              biologicalSex: evento.target.value as SexoPerfil,
-            }))}
-            aria-invalid={Boolean(erroresCampos?.biologicalSex)}
-            className={cn(
-              'w-full rounded-lg border border-white/10 bg-surface-container px-md py-sm font-lexend text-body-md text-on-surface outline-none focus:ring-1 focus:ring-primary',
-              erroresCampos?.biologicalSex && 'ring-1 ring-error',
-            )}
-          >
-            {opcionesSexo.map((opcion) => (
-              <option key={opcion.valor} value={opcion.valor}>{opcion.etiqueta}</option>
-            ))}
-          </select>
-          {erroresCampos?.biologicalSex?.[0] && (
-            <span className="mt-1 block text-xs text-error">{erroresCampos.biologicalSex[0]}</span>
-          )}
-        </label>
+        <div className="block w-full">
+          <span className="mb-sm block font-label-caps text-label-caps uppercase tracking-widest text-primary">Sexo registrado</span>
+          <p className="py-sm text-on-surface">
+            {opcionesSexo.find((opcion) => opcion.valor === datos.biologicalSex)?.etiqueta}
+            <span className="ml-xs text-on-surface-variant">· Solo lectura</span>
+          </p>
+        </div>
         <Input
           label="Fecha de nacimiento"
           icon="calendar_month"

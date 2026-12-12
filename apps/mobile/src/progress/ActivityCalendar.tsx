@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react';
 import { monthRange, parseCivilDate, todayCivil } from '@evry/domain';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { router } from 'expo-router';
 import { Text, View } from 'react-native';
-import { withMobileAuth, type MobileSession } from '../api/client';
+import { isCurrentMobileSession, withMobileAuth, type MobileSession } from '../api/client';
 import { loadUiPreference, saveUiPreference } from '../db/database';
 import { CycleCalendar } from '../cycle/cycle-calendar';
 import { loadEntries } from '../cycle/cycle-api';
 import { PrimaryButton, textStyles } from '../ui/components';
 import { DaySheet } from './day-sheet';
+import { useTrainingStore } from '../training/training-store';
 
 /** Local-only preference; the cycle layer is a privacy control, not account data. */
 const CYCLE_LAYER_KEY = 'cycle-layer-visible';
@@ -29,6 +30,18 @@ export function ActivityCalendar({ session, trackCycle, streakDays = null }: {
   trackCycle: boolean;
   streakDays?: number | null;
 }) {
+  const queryClient = useQueryClient();
+  useEffect(() => useTrainingStore.subscribe((current, previous) => {
+    if (!current.ready || current.session !== session || previous.session !== session
+      || current.syncState !== 'synced' || previous.syncState === 'synced'
+      || !isCurrentMobileSession(session)) return;
+    const filters = { queryKey: ['calendar-activity', session.userId, session.version] };
+    // A request started before the sync may still carry the old activity.
+    void queryClient.cancelQueries(filters).then(() => {
+      if (isCurrentMobileSession(session)) return queryClient.invalidateQueries(filters);
+    });
+  }), [queryClient, session]);
+
   const [month, setMonth] = useState(() => {
     const today = parseCivilDate(todayCivil());
     return { year: today.year, month: today.month };
@@ -41,6 +54,7 @@ export function ActivityCalendar({ session, trackCycle, streakDays = null }: {
   const activity = useQuery({
     queryKey: ['calendar-activity', session.userId, session.version, range.from, to],
     enabled: range.from <= today,
+    refetchOnMount: 'always',
     queryFn: async ({ signal }) => {
       const response = await withMobileAuth((client) => client.GET('/progress/activity', {
         params: { query: { from: range.from, to } }, signal,

@@ -168,3 +168,23 @@ it('does not display an unpersisted workout after starting it fails locally', as
   expect(useTrainingStore.getState().activeWorkout).toBeNull();
   expect(useTrainingStore.getState().error).toContain('SQLite sin espacio');
 });
+
+it('does not persist zero-duration cardio as completed, and clears completion when valid time is erased', async () => {
+  const workout: LocalWorkout = {
+    clientId: 'workout-cardio', name: 'Cardio', revision: 0, status: 'ACTIVE',
+    notes: null, startedAt: '2026-08-30T10:00:00.000Z', deletedSetClientIds: [],
+    sets: [{ clientId: 'timed', revision: 0, exerciseId: 'cardio-1', order: 0,
+      reps: null, weightKg: null, durationS: 0, distanceM: 400, rpe: null, isWarmup: false,
+      techniqueStable: null, completedAt: null }],
+  };
+  useTrainingStore.setState({ activeWorkout: workout, ready: true, session: { userId: 'user-a', serverUrl: 'https://api.example.com', version: 1 } });
+  const before = jest.mocked(enqueueWorkout).mock.calls.length;
+  await useTrainingStore.getState().setSetCompleted('timed', true);
+  expect(useTrainingStore.getState().activeWorkout?.sets[0]?.completedAt).toBeNull();
+  expect(jest.mocked(enqueueWorkout).mock.calls).toHaveLength(before);
+  await useTrainingStore.getState().updateSet('timed', { durationS: 1 });
+  await useTrainingStore.getState().setSetCompleted('timed', true);
+  expect(useTrainingStore.getState().activeWorkout?.sets[0]?.completedAt).not.toBeNull();
+  await useTrainingStore.getState().updateSet('timed', { durationS: null });
+  expect(useTrainingStore.getState().activeWorkout?.sets[0]).toMatchObject({ completedAt: null, durationS: null, distanceM: 400 });
+});

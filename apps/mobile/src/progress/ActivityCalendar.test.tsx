@@ -3,14 +3,17 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { MobileSession } from '../api/client';
 import { loadUiPreference, saveUiPreference } from '../db/database';
 import { ActivityCalendar } from './ActivityCalendar';
+import { useTrainingStore } from '../training/training-store';
 
 const mockGet = jest.fn();
 jest.mock('../api/client', () => ({
   isCurrentMobileSession: () => true,
+  onMobileSessionInvalidated: jest.fn(),
   withMobileAuth: (fn: (client: unknown) => unknown) => fn({ GET: mockGet }),
 }));
 jest.mock('../db/database', () => ({
   loadUiPreference: jest.fn(async () => null),
+  loadLocalCompletedWorkout: jest.fn(async () => null),
   saveUiPreference: jest.fn(async () => undefined),
 }));
 const session = { userId: 'calendar-user', version: 1, serverUrl: 'https://example.test/api/v1' } as MobileSession;
@@ -179,4 +182,26 @@ it('keeps the cycle out of the day sheet while the layer is hidden', async () =>
   await fireEvent.press(screen.getByRole('button', { name: 'Mostrar capa de ciclo' }));
   await waitFor(() => expect(saveUiPreference).toHaveBeenCalledWith(session, 'cycle-layer-visible', 'true'));
   client.clear();
+});
+
+it('updates a mounted calendar after workouts synchronize', async () => {
+  const previousTraining = useTrainingStore.getState();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 30_000 } } });
+  try {
+    useTrainingStore.setState({ session, ready: true, syncState: 'pending' });
+    mockGet.mockImplementation(async (path: string) => path === '/workouts/{id}' ? { data: workout } : activity([]));
+    const view = await render(<QueryClientProvider client={client}><ActivityCalendar session={session} trackCycle={false} /></QueryClientProvider>);
+    try {
+      await fireEvent.press(await screen.findByLabelText('8 de noviembre, hoy'));
+      expect(await screen.findByText('Sin entrenamiento registrado este día.')).toBeTruthy();
+      mockGet.mockImplementation(async (path: string) => path === '/workouts/{id}' ? { data: workout } : activity());
+      await act(async () => { useTrainingStore.setState({ syncState: 'synced' }); });
+      expect(await screen.findByText('Piernas')).toBeTruthy();
+    } finally {
+      await view.unmount();
+    }
+  } finally {
+    useTrainingStore.setState(previousTraining, true);
+    client.clear();
+  }
 });

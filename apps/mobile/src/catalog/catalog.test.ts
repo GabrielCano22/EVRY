@@ -172,3 +172,18 @@ it('reports cache write failures instead of replacing a valid response with stal
   http.mockResolvedValue(json({ items: [exercise], page: 1, limit: 30, total: 1, hasMore: false }));
   await expect(catalog.loadExercises(session)).rejects.toThrow('cache storage failed');
 });
+
+it('combines search, equipment and muscle in a filtered offline page', async () => {
+  const matches = Array.from({ length: 31 }, (_, index) => ({ ...exercise, id: 'match-' + index, name: 'Sentadilla ' + String(index).padStart(2, '0') }));
+  const cached: Catalog.Exercise[] = [
+    ...matches,
+    { ...exercise, id: 'wrong-equipment', equipment: 'DUMBBELL' },
+    { ...exercise, id: 'wrong-muscle', muscleGroup: 'GLUTES' },
+  ];
+  await db.cacheEntities(session, 'exercise_cache', cached);
+  http.mockRejectedValue(new TypeError('Network request failed'));
+  const result = await catalog.loadExercises(session, { search: 'Sentadilla', equipment: 'BARBELL', muscleGroup: 'QUADS', page: 2 });
+  expect(result).toMatchObject({ items: [matches[30]], total: 31, page: 2, hasMore: false, source: 'cache' });
+  const empty = await catalog.loadExercises(session, { search: 'No existe', equipment: 'BARBELL' });
+  expect(empty).toMatchObject({ items: [], total: 0, source: 'cache' });
+});

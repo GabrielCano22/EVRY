@@ -459,6 +459,15 @@ export async function loadActiveWorkout(owner: DatabaseOwner): Promise<LocalWork
   return row ? decodeStoredWorkout(row) : null;
 }
 
+export async function loadLocalCompletedWorkout(owner: DatabaseOwner, serverId: string): Promise<LocalWorkout | null> {
+  const database = await getDatabase(owner);
+  const row = await database.getFirstAsync<StoredWorkoutRow>(
+    "SELECT client_id, revision, status, payload FROM workouts WHERE server_id = ? AND status = 'COMPLETED' LIMIT 1",
+    serverId,
+  );
+  return row ? decodeStoredWorkout(row) : null;
+}
+
 export async function loadRecoveredDrafts(owner: DatabaseOwner): Promise<LocalWorkout[]> {
   const database = await getDatabase(owner);
   const rows = await database.getAllAsync<StoredWorkoutRow>(
@@ -949,6 +958,7 @@ export interface CachedExerciseSummary {
   name: string;
   muscleGroup: string | null;
   category: string | null;
+  equipment?: string;
   imageUrl: string | null;
   imagePath: string | null;
 }
@@ -982,6 +992,7 @@ export async function cachedExerciseSummaries(
           name: record.name,
           muscleGroup: typeof record.muscleGroup === 'string' ? record.muscleGroup : null,
           category: typeof record.category === 'string' ? record.category : null,
+          ...(typeof record.equipment === 'string' ? { equipment: record.equipment } : {}),
           imageUrl: typeof record.imageUrl === 'string' ? record.imageUrl : null,
           imagePath: typeof record.imagePath === 'string' ? record.imagePath : null,
         });
@@ -991,17 +1002,25 @@ export async function cachedExerciseSummaries(
   return result;
 }
 
-export async function cachedExercisePage(owner: DatabaseOwner, q: string, page: number, limit = 30) {
+export async function cachedExercisePage(
+  owner: DatabaseOwner, q: string, page: number, limit = 30,
+  filters: { equipment?: string; muscleGroup?: string } = {},
+) {
   const database = await getDatabase(owner);
   const search = q.normalize('NFC').toLocaleLowerCase('es');
   const valid = "CASE WHEN json_valid(c.payload) = 1 THEN json_type(c.payload) = 'object' AND json_type(c.payload, '$.id') = 'text' AND json_type(c.payload, '$.name') = 'text' ELSE 0 END";
-  const from = `FROM exercise_cache c LEFT JOIN exercise_search s ON s.exercise_id = c.id WHERE (${valid}) = 1 AND (? = '' OR instr(s.search_text, ?) > 0)`;
-  const count = await database.getFirstAsync<{ total: number }>(`SELECT COUNT(*) AS total ${from}`, search, search);
+  const safePayload = `CASE WHEN (${valid}) = 1 THEN c.payload ELSE '{}' END`;
+  const from = `FROM exercise_cache c LEFT JOIN exercise_search s ON s.exercise_id = c.id
+    WHERE (${valid}) = 1 AND (? = '' OR instr(s.search_text, ?) > 0)
+    AND (? IS NULL OR json_extract(${safePayload}, '$.equipment') = ?)
+    AND (? IS NULL OR json_extract(${safePayload}, '$.muscleGroup') = ?)`;
+  const match = [search, search, filters.equipment ?? null, filters.equipment ?? null, filters.muscleGroup ?? null, filters.muscleGroup ?? null];
+  const count = await database.getFirstAsync<{ total: number }>(`SELECT COUNT(*) AS total ${from}`, ...match);
   const damagedCount = await database.getFirstAsync<{ damaged: number }>(`SELECT COUNT(*) AS damaged FROM exercise_cache c WHERE (${valid}) = 0`);
   const rows = await database.getAllAsync<{ payload: string }>(
     `SELECT c.payload ${from}
      ORDER BY COALESCE(json_extract(c.payload, '$.isCustom'), 0), lower(json_extract(c.payload, '$.name')), c.id
-     LIMIT ? OFFSET ?`, search, search, limit, (page - 1) * limit,
+     LIMIT ? OFFSET ?`, ...match, limit, (page - 1) * limit,
   );
   const total = count?.total ?? 0;
   return {

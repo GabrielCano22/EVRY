@@ -113,7 +113,7 @@ it('navigates after a same-session Home start is saved, never before persistence
   expect(screen.getByText('Guardando en este dispositivo…')).toBeTruthy();
   await act(async () => { release('pending'); await pressing; });
   expect(router.push).toHaveBeenCalledWith('/train');
-  expect(screen.getByText('Guardado localmente')).toBeTruthy();
+  expect(screen.getByText('Guardado aquí · pendiente de sincronizar')).toBeTruthy();
 });
 
 it('does not navigate when a recovered Home draft finishes after the account changes', async () => {
@@ -156,7 +156,7 @@ it('navigates after a same-session Home draft is recovered durably', async () =>
   expect(screen.getByText('Guardando en este dispositivo…')).toBeTruthy();
   await act(async () => { release('pending'); });
   await waitFor(() => expect(router.push).toHaveBeenCalledWith('/train'));
-  expect(screen.getByText('Guardado localmente')).toBeTruthy();
+  expect(screen.getByText('Guardado aquí · pendiente de sincronizar')).toBeTruthy();
   expect(useTrainingStore.getState().activeWorkout?.sets[0].reps).toBe(8);
 });
 
@@ -207,5 +207,5 @@ it('does not describe optimistic series as locally saved on Home', async () => {
   } finally {
     await act(async () => { release('pending'); await editing; });
   }
-  expect(screen.getByText('Guardado localmente')).toBeTruthy();
+  expect(screen.getByText('Guardado aquí · pendiente de sincronizar')).toBeTruthy();
 });

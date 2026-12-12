@@ -7,7 +7,6 @@ export type ProfileGoal = NonNullable<UserUpdateInput['goals']>[number];
 
 export interface ProfileDraft {
   name: string;
-  biologicalSex: BiologicalSex;
   birthDate: string;
   goals: ProfileGoal[];
   trackCycle: boolean;
@@ -19,7 +18,6 @@ export type ProfileUpdateInput = Required<Pick<UserUpdateInput, keyof ProfileDra
 export type ProfileErrors = Partial<Record<keyof ProfileDraft, string>>;
 export type ProfileValidation = { errors: ProfileErrors; input?: ProfileUpdateInput };
 
-const biologicalSexes: readonly BiologicalSex[] = ['MALE', 'FEMALE', 'OTHER', 'PREFER_NOT_SAY'];
 const profileGoals: readonly ProfileGoal[] = [
   'STRENGTH',
   'HYPERTROPHY',
@@ -34,7 +32,6 @@ const defaultPeriodLength = 5;
 export function createProfileDraft(user: CurrentUser): ProfileDraft {
   return {
     name: user.name,
-    biologicalSex: user.biologicalSex,
     birthDate: user.birthDate?.slice(0, 10) ?? '',
     goals: [...user.goals],
     trackCycle: user.trackCycle,
@@ -61,10 +58,6 @@ export function validateProfileDraft(draft: ProfileDraft, today: string): Profil
   if (!name) errors.name = 'El nombre es obligatorio.';
   else if (name.length > 120) errors.name = 'El nombre debe tener máximo 120 caracteres.';
 
-  if (!biologicalSexes.includes(draft.biologicalSex)) {
-    errors.biologicalSex = 'Selecciona un sexo biológico válido.';
-  }
-
   if (draft.birthDate && !isCivilDate(draft.birthDate)) {
     errors.birthDate = 'Escribe una fecha válida en formato YYYY-MM-DD.';
   } else if (draft.birthDate && draft.birthDate > today) {
@@ -88,7 +81,6 @@ export function validateProfileDraft(draft: ProfileDraft, today: string): Profil
     errors,
     input: {
       name,
-      biologicalSex: draft.biologicalSex,
       birthDate: draft.birthDate || null,
       goals: [...draft.goals],
       trackCycle: draft.trackCycle,

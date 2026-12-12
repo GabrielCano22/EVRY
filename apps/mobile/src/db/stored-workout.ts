@@ -34,6 +34,7 @@ function workoutSet(value: unknown): value is LocalWorkoutSet {
     && (value.weightKg === null || nonnegative(value.weightKg))
     && (value.reps === null || integer(value.reps))
     && (value.durationS === null || integer(value.durationS))
+    && (value.distanceM === undefined || value.distanceM === null || nonnegative(value.distanceM))
     && (value.rpe === null || (typeof value.rpe === 'number' && Number.isFinite(value.rpe)))
     && typeof value.isWarmup === 'boolean'
     && (value.setType === undefined || isSetType(value.setType))
@@ -50,6 +51,7 @@ function workout(value: unknown): value is LocalWorkout {
     && ['ACTIVE', 'COMPLETED', 'CANCELLED', 'DRAFT'].includes(value.status)
     && (value.notes === null || typeof value.notes === 'string')
     && (value.routineId === undefined || value.routineId === null || identifier(value.routineId))
+    && (value.exerciseBodyWeightsKg === undefined || (record(value.exerciseBodyWeightsKg) && Object.values(value.exerciseBodyWeightsKg).every(nonnegative)))
     && Array.isArray(value.sets) && value.sets.every(workoutSet)
     && Array.isArray(value.deletedSetClientIds) && value.deletedSetClientIds.every(identifier);
 }

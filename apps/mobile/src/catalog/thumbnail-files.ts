@@ -4,7 +4,12 @@ import { Image } from 'expo-image';
 import type { DatabaseOwner } from '../db/database';
 import { ThumbnailCache, type ThumbnailStorage } from './thumbnail-cache';
 
-export const mobileThumbnailCache = new ThumbnailCache(createNativeThumbnailStorage(), 20 * 1024 * 1024);
+import { offlineMediaUri } from './offline-media';
+
+const recentThumbnailCache = new ThumbnailCache(createNativeThumbnailStorage(), 20 * 1024 * 1024);
+export const mobileThumbnailCache: Pick<ThumbnailCache, 'resolve'> = {
+  resolve: async (owner, url) => await offlineMediaUri(owner, url) ?? await recentThumbnailCache.resolve(owner, url),
+};
 
 export function createNativeThumbnailStorage(): ThumbnailStorage {
   let legacyCleanup: Promise<void> | undefined;
@@ -28,14 +33,14 @@ export function createNativeThumbnailStorage(): ThumbnailStorage {
         directoryFor(owner),
         Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, url),
       ]);
-      const extension = new URL(url).pathname.match(/\.(?:jpe?g|png|webp)$/i)?.[0].toLowerCase() ?? '.jpg';
+      const extension = new URL(url).pathname.match(/\.(?:jpe?g|png|webp|gif)$/i)?.[0].toLowerCase() ?? '.jpg';
       return new File(directory, `${urlHash}${extension}`).uri;
     },
     list: async (owner) => {
       const directory = await directoryFor(owner);
       if (!directory.exists) return [];
       return directory.list().filter((entry): entry is File => entry instanceof File
-        && /^[a-f0-9]{64}\.(?:jpe?g|png|webp)$/.test(entry.name)).map((entry) => entry.uri);
+        && /^[a-f0-9]{64}\.(?:jpe?g|png|webp|gif)$/.test(entry.name)).map((entry) => entry.uri);
     },
     exists: (uri) => new File(uri).exists,
     download: async (url, uri) => {

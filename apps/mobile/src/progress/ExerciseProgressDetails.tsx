@@ -1,3 +1,4 @@
+import { formatCardioDuration } from '../training/measurement-units';
 import { StyleSheet, Text, View } from 'react-native';
 import type { components } from '@evry/api-client';
 import { AppIcon } from '../ui/icon';
@@ -85,7 +86,7 @@ export function ExerciseProgressDetails({ summary, comparison, points, history }
         {workout.sets.map((set) => <View key={set.id} style={styles.setRow}>
           {set.weightKg !== null ? <Text style={styles.setChip}>{set.weightKg} kg</Text> : null}
           {set.reps !== null ? <Text style={styles.setChip}>{set.reps} repeticiones</Text> : null}
-          {set.durationS !== null ? <Text style={styles.setChip}>{set.durationS} s</Text> : null}
+          {set.durationS !== null ? <Text style={styles.setChip}>{formatCardioDuration(set.durationS)}</Text> : null}
           {set.rpe !== null ? <Text style={styles.setChip}>RPE {set.rpe}</Text> : null}
         </View>)}
       </View>)}

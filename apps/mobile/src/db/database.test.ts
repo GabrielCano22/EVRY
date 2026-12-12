@@ -1,5 +1,5 @@
 import type { components } from '@evry/api-client';
-import { continueServerWorkout, enqueueWorkout, getDatabase, keepReviewAsDraft, loadActiveWorkout, loadRecoveredDrafts, markSyncAttempt, markSyncFailure, markSyncSuccess, pendingSyncRows, saveWorkout, syncReviews } from './database';
+import { continueServerWorkout, enqueueWorkout, getDatabase, keepReviewAsDraft, loadActiveWorkout, loadLocalCompletedWorkout, loadRecoveredDrafts, markSyncAttempt, markSyncFailure, markSyncSuccess, pendingSyncRows, saveWorkout, syncReviews } from './database';
 import type { LocalWorkout } from '../training/workout-domain';
 import type { SyncWorkoutInput } from '../api/client';
 import * as SQLite from 'expo-sqlite';
@@ -520,4 +520,23 @@ it('applies an acknowledgement only to the originating database even when queue 
   expect(await pendingSyncRows(firstOwner)).toEqual([]);
   expect(await pendingSyncRows(secondOwner)).toEqual([second]);
   expect(await loadActiveWorkout(secondOwner)).toMatchObject({ name: 'Other account', revision: 0 });
+});
+
+it('keeps completed distance and body mass on the correct device account after a sync acknowledgement', async () => {
+  const saved: LocalWorkout = {
+    ...workout, clientId: 'measurement-workout', status: 'COMPLETED', endedAt: '2026-08-30T11:00:00Z',
+    exerciseBodyWeightsKg: { pull: 82 },
+    sets: [{ clientId: 'run-set', revision: 0, exerciseId: 'run', order: 0, weightKg: null,
+      reps: null, durationS: 754, distanceM: 3218.688, rpe: null, isWarmup: false,
+      techniqueStable: null, completedAt: '2026-08-30T10:12:34Z' }],
+  };
+  const input = { ...payload('measurements'), clientId: saved.clientId, status: 'COMPLETED' as const };
+  await enqueueWorkout(alice, saved, 'measurements', input);
+  const sent = (await pendingSyncRows(alice)).find((row) => row.syncId === 'measurements')!;
+  await markSyncSuccess(alice, sent, { revision: 1, mapping: { workout: { serverId: 'measurements-server' }, sets: [] } });
+  expect(await loadLocalCompletedWorkout(alice, 'measurements-server')).toMatchObject({
+    exerciseBodyWeightsKg: { pull: 82 },
+    sets: [{ durationS: 754, distanceM: 3218.688 }],
+  });
+  expect(await loadLocalCompletedWorkout(bob, 'measurements-server')).toBeNull();
 });
