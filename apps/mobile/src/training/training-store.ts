@@ -10,16 +10,21 @@ import {
   loadActiveWorkout,
 } from '../db/database';
 import { syncPendingWorkouts } from '../sync/sync-engine';
+import { editSessionExercises, type SessionExerciseEdit } from './session-exercises';
 import type { SyncQueueState } from '../sync/queue-policy';
 import {
   cancelLocalWorkout,
   finishLocalWorkout,
+  hasValidSetResult,
   setTypeOfLocal,
   type LocalWorkout,
   type LocalWorkoutSet,
 } from './workout-domain';
 
 export type LocalSaveState = 'saved' | 'saving' | 'failed';
+
+type LocalSessionExerciseEdit = Exclude<SessionExerciseEdit, { kind: 'replace' }>
+  | Omit<Extract<SessionExerciseEdit, { kind: 'replace' }>, 'newSetId'>;
 
 interface TrainingState {
   session: MobileSession | null;
@@ -35,10 +40,11 @@ interface TrainingState {
   recoverDraft: (draft: LocalWorkout) => Promise<void>;
   renameWorkout: (name: string) => Promise<void>;
   addSet: (exerciseId: string, initial?: { weightKg?: number | null; reps?: number | null }) => Promise<void>;
-  updateSet: (clientId: string, changes: Partial<LocalWorkoutSet>) => Promise<void>;
-  setSetCompleted: (clientId: string, completed: boolean) => Promise<void>;
+  updateSet: (clientId: string, changes: Partial<LocalWorkoutSet>, timed?: boolean) => Promise<void>;
+  setSetCompleted: (clientId: string, completed: boolean, timed?: boolean) => Promise<void>;
   changeSetType: (clientId: string, setType: SetType) => Promise<void>;
   deleteSet: (clientId: string) => Promise<void>;
+  editExercises: (workoutId: string, routineIds: readonly string[], edit: LocalSessionExerciseEdit) => Promise<void>;
   cancelWorkout: () => Promise<void>;
   finishWorkout: () => Promise<void>;
   refreshSyncState: () => Promise<void>;
@@ -179,13 +185,13 @@ export const useTrainingStore = create<TrainingState>((set, get) => ({
     set({ editVersion: version, activeWorkout: next, syncState: 'pending', localSaveState: 'saving', error: null });
     await persistOptimisticWorkout(session, next, version);
   },
-  async setSetCompleted(clientId, completed) {
+  async setSetCompleted(clientId, completed, timed) {
     const session = get().session;
     if (!session || !get().ready || !isCurrentMobileSession(session)) return;
     const workout = get().activeWorkout;
     if (!workout || workout.status !== 'ACTIVE') return;
     const target = workout.sets.find((item) => item.clientId === clientId);
-    if (!target || (target.completedAt !== null) === completed) return;
+    if (!target || (target.completedAt !== null) === completed || (completed && !hasValidSetResult(target, timed))) return;
     const next: LocalWorkout = {
       ...workout,
       sets: workout.sets.map((item) => item.clientId === clientId
@@ -213,14 +219,21 @@ export const useTrainingStore = create<TrainingState>((set, get) => ({
     set({ editVersion: version, activeWorkout: next, syncState: 'pending', localSaveState: 'saving', error: null });
     await persistOptimisticWorkout(session, next, version);
   },
-  async updateSet(clientId, changes) {
+  async updateSet(clientId, changes, timed) {
     const session = get().session;
     if (!session || !get().ready || !isCurrentMobileSession(session)) return;
     const workout = get().activeWorkout;
     if (!workout || workout.status !== 'ACTIVE') return;
     const next = {
       ...workout,
-      sets: workout.sets.map((item) => item.clientId === clientId ? { ...item, ...changes } : item),
+      sets: workout.sets.map((item) => {
+        if (item.clientId !== clientId) return item;
+        const updated = { ...item, ...changes };
+        if (updated.completedAt !== null && (!hasValidSetResult(item, timed) || !hasValidSetResult(updated, timed))) {
+          updated.completedAt = null;
+        }
+        return updated;
+      }),
     };
     const version = get().editVersion + 1;
     set({ editVersion: version, activeWorkout: next, syncState: 'pending', localSaveState: 'saving', error: null });
@@ -248,6 +261,16 @@ export const useTrainingStore = create<TrainingState>((set, get) => ({
       // even when its acknowledgement has not reached this device yet.
       deletedSetClientIds: [...new Set([...workout.deletedSetClientIds, removed.clientId])],
     };
+    const version = get().editVersion + 1;
+    set({ editVersion: version, activeWorkout: next, syncState: 'pending', localSaveState: 'saving', error: null });
+    await persistOptimisticWorkout(session, next, version);
+  },
+  async editExercises(workoutId, routineIds, edit) {
+    const { session, ready, activeWorkout, localSaveState } = get();
+    if (!session || !ready || !isCurrentMobileSession(session) || activeWorkout?.clientId !== workoutId || (localSaveState === 'saving' && edit.kind !== 'body-weight')) return;
+    const next = editSessionExercises(activeWorkout, routineIds,
+      edit.kind === 'replace' ? { ...edit, newSetId: Crypto.randomUUID() } : edit);
+    if (next === activeWorkout) return;
     const version = get().editVersion + 1;
     set({ editVersion: version, activeWorkout: next, syncState: 'pending', localSaveState: 'saving', error: null });
     await persistOptimisticWorkout(session, next, version);

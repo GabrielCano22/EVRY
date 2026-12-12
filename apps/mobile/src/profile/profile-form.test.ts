@@ -28,7 +28,6 @@ it('initializes every editable field from the generated current user without sha
 
   expect(result).toEqual({
     name: 'Ada',
-    biologicalSex: 'FEMALE',
     birthDate: '1994-02-15',
     goals: ['STRENGTH'],
     trackCycle: false,
@@ -41,7 +40,6 @@ it('initializes every editable field from the generated current user without sha
 it('normalizes every editable field into one complete generated update body', () => {
   const result = validateProfileDraft(draft({
     name: '  Ada Lovelace  ',
-    biologicalSex: 'OTHER',
     birthDate: '1995-03-04',
     goals: ['HYPERTROPHY', 'MOBILITY'],
     trackCycle: true,
@@ -53,7 +51,6 @@ it('normalizes every editable field into one complete generated update body', ()
     errors: {},
     input: {
       name: 'Ada Lovelace',
-      biologicalSex: 'OTHER',
       birthDate: '1995-03-04',
       goals: ['HYPERTROPHY', 'MOBILITY'],
       trackCycle: true,

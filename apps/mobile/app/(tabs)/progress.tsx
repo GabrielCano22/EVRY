@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useLocalSearchParams } from 'expo-router';
 import { useSessionStore } from '@/src/auth/session-store';
 import { useQuery } from '@tanstack/react-query';
 import type { components } from '@evry/api-client';
@@ -12,9 +13,19 @@ import { ExerciseProgressPanel } from '@/src/progress/ExerciseProgressPanel';
 import { muscleGroupLabel } from '@/src/catalog/muscle-labels';
 import { WeeklyMuscleMap } from '@/src/progress/WeeklyMuscleMap';
 import { ActivityCalendar } from '@/src/progress/ActivityCalendar';
+import { RecentSessionsChart } from '@/src/progress/RecentSessionsChart';
+import { BodyMeasures } from '@/src/progress/BodyMeasures';
 
 type Period = '30d' | '90d' | '6m' | '1y' | 'all';
 type ProgressOverview = components['schemas']['ProgressOverview'];
+type Section = 'summary' | 'calendar' | 'statistics' | 'measures';
+
+const sections: { key: Section; label: string }[] = [
+  { key: 'summary', label: 'Resumen' },
+  { key: 'calendar', label: 'Calendario' },
+  { key: 'measures', label: 'Medidas' },
+  { key: 'statistics', label: 'Estadísticas' },
+];
 
 const periods: { key: Period; label: string }[] = [
   { key: '30d', label: '30 días' },
@@ -34,8 +45,14 @@ export default function ProgressScreen() {
   const session = useSessionStore((state) => state.session)!;
   const sex = useSessionStore((state) => state.user?.biologicalSex);
   const trackCycle = useSessionStore((state) => state.user?.trackCycle ?? false);
+  const { section: requestedSection, request } = useLocalSearchParams<{ section?: string; request?: string }>();
+  const [section, setSection] = useState<Section>(requestedSection === 'calendar' ? 'calendar' : 'summary');
+  // A second request should reopen the calendar even when this tab stayed mounted.
+  useEffect(() => {
+    if (requestedSection === 'calendar') setSection('calendar');
+  }, [requestedSection, request]);
   const [period, setPeriod] = useState<Period>('30d');
-  const query = useQuery({ queryKey: ['progress', period], queryFn: ({ signal }) => loadOverview(session, period, signal) });
+  const query = useQuery({ enabled: section !== 'measures', queryKey: ['progress', period], queryFn: ({ signal }) => loadOverview(session, period, signal) });
   const overview = query.data;
 
   return (
@@ -45,7 +62,22 @@ export default function ProgressScreen() {
         subtitle="Métricas del periodo seleccionado contra el periodo anterior equivalente."
         title="Progreso"
       />
-      <ActivityCalendar key={`${session.userId}:${session.version}`} session={session} streakDays={overview?.streakDays ?? null} trackCycle={trackCycle} />
+      <View accessibilityLabel="Vistas de progreso" accessibilityRole="tablist" style={styles.sections}>
+        {sections.map((item) => (
+          <Pressable
+            accessibilityRole="tab"
+            accessibilityState={{ selected: section === item.key }}
+            key={item.key}
+            onPress={() => setSection(item.key)}
+            style={[styles.section, section === item.key && styles.sectionSelected]}
+          >
+            <Text style={section === item.key ? styles.periodTextSelected : styles.periodText}>{item.label}</Text>
+          </Pressable>
+        ))}
+      </View>
+      {section === 'calendar' ? (<ActivityCalendar key={`${session.userId}:${session.version}`} session={session} streakDays={overview?.streakDays ?? null} trackCycle={trackCycle} />) : null}
+      {section === 'measures' ? <BodyMeasures owner={session} /> : null}
+      {section !== 'calendar' && section !== 'measures' ? <>
       <View accessibilityRole="tablist" style={styles.periods}>
         {periods.map((option) => (
           <Pressable
@@ -68,10 +100,14 @@ export default function ProgressScreen() {
         </Card>
       ) : null}
 
-      <WeeklyMuscleMap session={session} sex={sex} />
+      </> : null}
 
-      {overview ? (
+      {section === 'summary' && overview ? <RecentSessionsChart sessions={overview.recentWorkouts} /> : null}
+      {section === 'summary' ? <WeeklyMuscleMap session={session} sex={sex} /> : null}
+
+      {section !== 'calendar' && section !== 'measures' && overview ? (
         <>
+          {section === 'summary' ? (
           <View style={styles.grid}>
             {buildOverviewCards(overview.summary).map((card) => (
               <View key={card.label} style={styles.metricCard}>
@@ -80,7 +116,9 @@ export default function ProgressScreen() {
               </View>
             ))}
           </View>
+          ) : null}
 
+          {section === 'statistics' ? <>
           <Card style={styles.card}>
             <View style={styles.cardTitleRow}>
               <AppIcon color={theme.colors.primary} name="trending_up" size={19} />
@@ -129,15 +167,21 @@ export default function ProgressScreen() {
               ))}
             </Card>
           ) : null}
+          </> : null}
         </>
       ) : null}
+      {section === 'statistics' ? <>
       <SectionHeader detail="Historial y récords por ejercicio." title="Detalle" />
       <ExerciseProgressPanel key={`${session.userId}:${session.version}`} session={session} period={period} />
+      </> : null}
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
+  sections: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  section: { alignItems: 'center', backgroundColor: theme.colors.surface, borderRadius: theme.radii.md, flexGrow: 1, justifyContent: 'center', minHeight: 44, paddingHorizontal: 12 },
+  sectionSelected: { backgroundColor: theme.colors.primary },
   card: { gap: theme.spacing.sm },
   cardTitleRow: { alignItems: 'center', flexDirection: 'row', gap: theme.spacing.sm },
   cardTitle: { color: theme.colors.text, flex: 1, fontSize: 17, fontWeight: '700' },

@@ -211,7 +211,7 @@ export function MapaMuscular({ ejercicios }: { ejercicios: EjercicioMapa[] }) {
           <p className="font-grotesk text-[10px] uppercase tracking-[0.18em] text-primary">Músculos trabajados</p>
           <h2 className="font-headline-md text-lg text-on-surface">Mapa corporal</h2>
         </div>
-        <span className="rounded-full bg-primary/10 px-xs py-px text-[10px] text-primary" aria-live="polite">
+        <span className="rounded-full bg-primary/10 px-xs py-px text-[10px] text-on-surface" aria-live="polite">
           {activos.size} zona{activos.size === 1 ? '' : 's'}
         </span>
       </div>
@@ -234,7 +234,7 @@ export function MapaMuscular({ ejercicios }: { ejercicios: EjercicioMapa[] }) {
             key={opcion}
             type="button"
             onClick={() => setVista(opcion)}
-            className={`rounded-full border px-sm py-px text-[10px] uppercase tracking-wider transition-colors ${vista === opcion ? 'border-secondary bg-secondary/10 text-secondary' : 'border-white/10 text-on-surface-variant hover:text-on-surface'}`}
+            className={`rounded-full border px-sm py-px text-[10px] uppercase tracking-wider transition-colors ${vista === opcion ? 'border-secondary bg-secondary/10 text-on-surface' : 'border-white/10 text-on-surface-variant hover:text-on-surface'}`}
           >
             {opcion === 'FRENTE' ? 'Frente' : 'Espalda'}
           </button>

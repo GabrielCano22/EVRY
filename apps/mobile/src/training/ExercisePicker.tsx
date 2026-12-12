@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { Fragment, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { MobileSession } from '../api/client';
 import { loadExercises, type Exercise } from '../catalog/catalog';
-import { ExercisePreview } from '../catalog/ExercisePreview';
+import { OFFLINE_CATALOG_STATUS } from '../catalog/offline-catalog';
+import { loadUiPreference } from '../db/database';
+import { DeferredExercisePreview } from '../catalog/DeferredExercisePreview';
 import { EQUIPMENT_OPTIONS, equipmentLabel } from '../catalog/equipment-labels';
 import { MUSCLE_GROUP_OPTIONS, muscleGroupLabel } from '../catalog/muscle-labels';
 import { BottomSheet } from '../ui/bottom-sheet';
@@ -11,24 +13,62 @@ import { AppIcon } from '../ui/icon';
 import { PrimaryButton, textStyles } from '../ui/components';
 import { theme } from '../ui/theme';
 
-/** Catalog modal: the session never renders a full exercise list inline. */
-export function ExercisePicker({ visible, session, onPick, onClose }: {
-  visible: boolean;
+const DISPLAY_SLICE_SIZE = 6;
+const LAST_SLICE = Number.MAX_SAFE_INTEGER;
+
+type PickerLocation = {
+  search: string;
+  page: number;
+  slice: number;
+  muscleGroup: Exercise['muscleGroup'] | null;
+  equipment: Exercise['equipment'] | null;
+};
+
+type PickerActions = {
+  purpose?: 'replace';
   session: MobileSession;
   onPick: (exercise: Exercise) => void;
   onClose: () => void;
+  onOpenOfflineCatalog?: () => void;
+};
+
+const INITIAL_LOCATION: PickerLocation = { search: '', page: 1, slice: 0, muscleGroup: null, equipment: null };
+const CLOSED_CACHE_GRACE_MS = 15_000;
+
+/** Keep search and position, but release the result observer and native content on close. */
+export function ExercisePicker({ visible, ...actions }: PickerActions & { visible: boolean }) {
+  const [location, setLocation] = useState(INITIAL_LOCATION);
+  return visible ? <OpenExercisePicker {...actions} location={location} setLocation={setLocation} /> : null;
+}
+
+function OpenExercisePicker({ session, onPick, onClose, onOpenOfflineCatalog, purpose, location, setLocation }: PickerActions & {
+  location: PickerLocation;
+  setLocation: Dispatch<SetStateAction<PickerLocation>>;
 }) {
-  const [search, setSearch] = useState('');
-  const [page, setPage] = useState(1);
-  const [muscleGroup, setMuscleGroup] = useState<Exercise['muscleGroup'] | null>(null);
-  const [equipment, setEquipment] = useState<Exercise['equipment'] | null>(null);
+  const { search, page, slice, muscleGroup, equipment } = location;
+  const contentScrollRef = useRef<{ scrollTo: (options: { y: number; animated: boolean }) => void }>(null);
   const [preview, setPreview] = useState<Exercise | null>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [packMissing, setPackMissing] = useState(false);
+  const canOpenOfflineCatalog = Boolean(onOpenOfflineCatalog);
+  useEffect(() => {
+    if (!canOpenOfflineCatalog) return;
+    let current = true;
+    void Promise.resolve().then(() => loadUiPreference(session, OFFLINE_CATALOG_STATUS)).then((raw) => {
+      if (!current) return;
+      const packed = raw ? JSON.parse(raw) as { exercises?: number; missing?: number } : null;
+      setPackMissing(!packed?.exercises || packed.missing !== 0);
+    }).catch(() => { if (current) setPackMissing(true); });
+    return () => { current = false; };
+  }, [canOpenOfflineCatalog, session]);
+  const patchLocation = (patch: Partial<PickerLocation>) => setLocation((current) => ({ ...current, ...patch }));
   const query = useQuery({
     queryKey: [
       'exercise-picker', session.userId, session.version, search.trim(), page,
       muscleGroup, equipment,
     ],
-    enabled: visible,
+    gcTime: CLOSED_CACHE_GRACE_MS,
+    networkMode: 'always',
     queryFn: ({ signal }) => loadExercises(session, {
       search,
       page,
@@ -37,28 +77,59 @@ export function ExercisePicker({ visible, session, onPick, onClose }: {
       ...(equipment ? { equipment } : {}),
     }),
   });
-  const changeSearch = (value: string) => { setSearch(value); setPage(1); setPreview(null); };
-  const changeMuscle = (value: Exercise['muscleGroup'] | null) => {
-    setMuscleGroup((current) => (current === value ? null : value));
-    setPage(1);
-    setPreview(null);
-  };
-  const changeEquipment = (value: Exercise['equipment'] | null) => {
-    setEquipment((current) => (current === value ? null : value));
-    setPage(1);
-    setPreview(null);
-  };
+  const resetPosition = (patch: Partial<PickerLocation>) => { patchLocation({ ...patch, page: 1, slice: 0 }); setPreview(null); };
+  const changeSearch = (search: string) => resetPosition({ search });
+  const changeMuscle = (value: Exercise['muscleGroup'] | null) => resetPosition({ muscleGroup: muscleGroup === value ? null : value });
+  const changeEquipment = (value: Exercise['equipment'] | null) => resetPosition({ equipment: equipment === value ? null : value });
   const hasFilters = muscleGroup !== null || equipment !== null;
+  // The API and offline cache still share their 30-result page. Cut only the
+  // number of simultaneous native rows; local paging performs no new request.
+  const data = query.isSuccess ? query.data : undefined;
+  const lastSlice = Math.max(0, Math.ceil((data?.items.length ?? 0) / DISPLAY_SLICE_SIZE) - 1);
+  const currentSlice = Math.min(slice, lastSlice);
+  const firstIndex = currentSlice * DISPLAY_SLICE_SIZE;
+  const rows = data?.items.slice(firstIndex, firstIndex + DISPLAY_SLICE_SIZE) ?? [];
+  const offset = (page - 1) * (data?.limit ?? 0);
+  const moreLocal = currentSlice < lastSlice;
+  const canNext = moreLocal || (!query.isFetching && page < 10000 && !!data?.hasMore);
+  const canPrevious = currentSlice > 0 || (!query.isFetching && page > 1);
+
+  function next() {
+    if (!canNext) return;
+    contentScrollRef.current?.scrollTo({ y: 0, animated: false });
+    setPreview(null);
+    if (moreLocal) patchLocation({ slice: currentSlice + 1 });
+    else patchLocation({ page: page + 1, slice: 0 });
+  }
+
+  function previous() {
+    if (!canPrevious) return;
+    contentScrollRef.current?.scrollTo({ y: 0, animated: false });
+    setPreview(null);
+    if (currentSlice > 0) patchLocation({ slice: currentSlice - 1 });
+    else patchLocation({ page: page - 1, slice: LAST_SLICE });
+  }
 
   return (
     <BottomSheet
-      footer={<PrimaryButton disabled={!query.data?.hasMore || query.isFetching} onPress={() => setPage((value) => Math.min(10000, value + 1))} variant="secondary">
-        Siguiente página
-      </PrimaryButton>}
+      contentScrollRef={(instance) => { contentScrollRef.current = instance; }}
+      footer={<View style={styles.navigation}>
+        {data && rows.length > 0 ? <Text accessibilityLiveRegion="polite" style={textStyles.muted}>
+          {offset + firstIndex + 1}–{offset + firstIndex + rows.length} de {data.total} resultados
+        </Text> : null}
+        <View style={styles.navigationButtons}>
+          <PrimaryButton compact accessibilityLabel="Resultados anteriores" disabled={!canPrevious} onPress={previous} variant="secondary">
+            Anterior
+          </PrimaryButton>
+          <PrimaryButton compact accessibilityLabel="Siguientes resultados" disabled={!canNext} onPress={next} variant="secondary">
+            Siguiente
+          </PrimaryButton>
+        </View>
+      </View>}
       onClose={onClose}
-      subtitle="Busca en el catálogo y añade el ejercicio a la sesión."
-      title="Agregar ejercicio"
-      visible={visible}
+      subtitle={purpose === 'replace' ? 'Escoge el ejercicio que ocupará su lugar.' : 'Busca en el catálogo y añade el ejercicio a la sesión.'}
+      title={purpose === 'replace' ? 'Cambiar ejercicio' : 'Agregar ejercicio'}
+      visible
     >
       <View style={styles.searchRow}>
         <AppIcon color={theme.colors.textDim} name="search" size={19} />
@@ -74,6 +145,18 @@ export function ExercisePicker({ visible, session, onPick, onClose }: {
         />
       </View>
 
+      <Pressable
+        accessibilityLabel={filtersOpen ? 'Ocultar filtros' : 'Mostrar filtros'}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: filtersOpen }}
+        onPress={() => setFiltersOpen((value) => !value)}
+        style={styles.filtersButton}
+      >
+        <Text style={styles.filtersButtonText}>{filtersOpen ? 'Ocultar filtros' : 'Filtros'}</Text>
+        <Text accessible={false} importantForAccessibility="no" style={styles.filtersButtonText}>{filtersOpen ? '−' : '+'}</Text>
+      </Pressable>
+
+      {filtersOpen ? <>
       <View style={styles.filterBlock}>
         <Text style={styles.filterLabel}>Músculo</Text>
         <ScrollView horizontal contentContainerStyle={styles.chips} showsHorizontalScrollIndicator={false}>
@@ -112,15 +195,14 @@ export function ExercisePicker({ visible, session, onPick, onClose }: {
         </ScrollView>
       </View>
 
+      </> : null}
+
       {hasFilters ? <View style={styles.filterSummary}>
         <Text style={textStyles.muted}>
           {[muscleGroup ? muscleGroupLabel(muscleGroup) : null, equipment ? equipmentLabel(equipment) : null].filter(Boolean).join(' · ')}
         </Text>
         <Pressable accessibilityLabel="Quitar filtros del catálogo" accessibilityRole="button" onPress={() => {
-          setMuscleGroup(null);
-          setEquipment(null);
-          setPage(1);
-          setPreview(null);
+          resetPosition({ muscleGroup: null, equipment: null });
         }} style={styles.clearFilters}>
           <Text style={styles.clearFiltersText}>Quitar filtros</Text>
         </Pressable>
@@ -132,20 +214,22 @@ export function ExercisePicker({ visible, session, onPick, onClose }: {
         <PrimaryButton onPress={() => void query.refetch()} variant="secondary">Reintentar búsqueda</PrimaryButton>
       </View> : null}
       {query.data?.notice ? <Text style={textStyles.muted}>{query.data.notice}</Text> : null}
+      {packMissing && onOpenOfflineCatalog ? <Pressable accessibilityRole="button" onPress={onOpenOfflineCatalog} style={styles.offlineLink}>
+        <Text style={styles.offlineLinkText}>Catálogo sin conexión</Text>
+      </Pressable> : null}
       {query.isSuccess && query.data.items.length === 0 ? <Text style={textStyles.muted}>
         {query.data.source === 'cache' ? 'No hay coincidencias en la copia local.' : 'No hay ejercicios que coincidan.'}
       </Text> : null}
       {query.isSuccess ? <View accessibilityRole="list" style={styles.list}>
-        {query.data.items.map((exercise) => (
-          <View key={exercise.id} style={styles.row}>
+        {rows.map((exercise) => (
+          <Fragment key={exercise.id}>
+          <View style={styles.row}>
             <Pressable
-              accessibilityLabel={`Agregar ${exercise.name}`}
+              accessibilityLabel={(purpose === 'replace' ? 'Elegir ' : 'Agregar ') + exercise.name}
               accessibilityRole="button"
               onPress={() => {
                 onPick(exercise);
-                setSearch('');
-                setPage(1);
-                setPreview(null);
+                resetPosition({ search: '' });
               }}
               style={({ pressed }) => [styles.rowMain, pressed && styles.pressed]}
             >
@@ -153,9 +237,7 @@ export function ExercisePicker({ visible, session, onPick, onClose }: {
                 <Text style={styles.name}>{exercise.name}</Text>
                 <Text style={textStyles.muted}>{muscleGroupLabel(exercise.muscleGroup)} · {equipmentLabel(exercise.equipment)}</Text>
               </View>
-              <View style={styles.plus}>
-                <AppIcon color={theme.colors.primary} name="add" size={18} />
-              </View>
+              <Text style={styles.plus}>{purpose === 'replace' ? '✓' : '+'}</Text>
             </Pressable>
             <Pressable
               accessibilityLabel={`Ver ${exercise.name}`}
@@ -163,24 +245,24 @@ export function ExercisePicker({ visible, session, onPick, onClose }: {
               onPress={() => setPreview((current) => (current?.id === exercise.id ? null : exercise))}
               style={styles.previewButton}
             >
-              <AppIcon color={theme.colors.textMuted} name="visibility" size={18} />
+              <Text style={styles.previewText}>Ver</Text>
             </Pressable>
           </View>
+          {preview?.id === exercise.id ? <DeferredExercisePreview
+            exercise={preview}
+            onClose={() => setPreview(null)}
+            session={session}
+          /> : null}
+          </Fragment>
         ))}
       </View> : null}
-      {preview ? <ExercisePreview
-        exercise={preview}
-        key={preview.id}
-        onClose={() => setPreview(null)}
-        session={session}
-      /> : null}
-      {query.isSuccess ? <Text style={textStyles.muted}>Página {page}{query.data ? ` · ${query.data.total} coincidencias` : ''}</Text> : null}
-      {page > 1 ? <PrimaryButton disabled={query.isFetching} onPress={() => setPage((value) => Math.max(1, value - 1))} variant="ghost">Página anterior</PrimaryButton> : null}
     </BottomSheet>
   );
 }
 
 const styles = StyleSheet.create({
+  offlineLink: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center' },
+  offlineLinkText: { color: theme.colors.primary, fontSize: 13, fontWeight: '600' },
   searchRow: {
     alignItems: 'center',
     backgroundColor: theme.colors.surfaceHigh,
@@ -192,6 +274,16 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
   },
   input: { color: theme.colors.text, flex: 1, fontSize: 15, minHeight: 48, paddingVertical: 10 },
+  filtersButton: {
+    alignItems: 'center',
+    borderBottomColor: theme.colors.border,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    minHeight: 44,
+    paddingHorizontal: 8,
+  },
+  filtersButtonText: { color: theme.colors.primary, fontSize: 14, fontWeight: '700' },
   filterBlock: { gap: 6 },
   filterLabel: {
     color: theme.colors.textMuted,
@@ -217,13 +309,13 @@ const styles = StyleSheet.create({
   filterSummary: { alignItems: 'center', flexDirection: 'row', gap: theme.spacing.sm, justifyContent: 'space-between' },
   clearFilters: { minHeight: 34, justifyContent: 'center', paddingHorizontal: 6 },
   clearFiltersText: { color: theme.colors.primary, fontSize: 12, fontWeight: '700' },
-  list: { gap: theme.spacing.sm },
+  navigation: { alignItems: 'center', gap: 6 },
+  navigationButtons: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 8 },
+  list: { gap: 2 },
   row: {
     alignItems: 'center',
-    backgroundColor: theme.colors.surface,
-    borderColor: theme.colors.border,
-    borderRadius: theme.radii.lg,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: theme.colors.border,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     gap: 2,
     paddingRight: 6,
@@ -240,14 +332,8 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.82 },
   copy: { flex: 1, gap: 2 },
   name: { color: theme.colors.text, fontSize: 15, fontWeight: '600' },
-  plus: {
-    alignItems: 'center',
-    backgroundColor: theme.colors.primarySoft,
-    borderRadius: theme.radii.full,
-    height: 30,
-    justifyContent: 'center',
-    width: 30,
-  },
-  previewButton: { alignItems: 'center', height: 44, justifyContent: 'center', width: 40 },
+  plus: { color: theme.colors.primary, fontSize: 22, fontWeight: '700', minWidth: 20, textAlign: 'center' },
+  previewButton: { alignItems: 'center', minHeight: 44, justifyContent: 'center', minWidth: 44, paddingHorizontal: 4 },
+  previewText: { color: theme.colors.textMuted, fontSize: 13, fontWeight: '700' },
   message: { gap: 8 },
 });

@@ -11,7 +11,7 @@ it('keeps missing records distinct from zero and shows timed sets with their uni
   };
   const screen = await render(<ExerciseProgressDetails summary={data.summary} comparison={data.comparison} points={data.points} history={data.history.items} />);
   expect(screen.getByText('Sin récord de peso')).toBeTruthy();
-  expect(screen.getByText('45 s')).toBeTruthy();
+  expect(screen.getByText('00:45')).toBeTruthy();
   expect(screen.queryByText('0 kg · 0 repeticiones')).toBeNull();
 });
 

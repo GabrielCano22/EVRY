@@ -11,21 +11,27 @@ import { API_BASE_URL, isCurrentMobileSession } from '@/src/api/client';
 import { useSessionStore } from '@/src/auth/session-store';
 import { loadExercises, loadRoutines, type Exercise } from '@/src/catalog/catalog';
 import { mediaUrl } from '@/src/catalog/media-url';
+import { OfflineCatalogCard } from '@/src/catalog/OfflineCatalogCard';
 import { muscleGroupLabel } from '@/src/catalog/muscle-labels';
 import { RoutineManager } from '@/src/routines/RoutineManager';
 import { useTrainingStore } from '@/src/training/training-store';
 import { useRestPreferencesStore } from '@/src/training/rest-preferences-store';
 import { useExerciseInsights } from '@/src/training/use-exercise-insights';
 import { ExerciseCard, type ExerciseCardModel } from '@/src/training/ExerciseCard';
+import { ExerciseOrderSheet } from '@/src/training/ExerciseOrderSheet';
 import { ExercisePicker } from '@/src/training/ExercisePicker';
+import { SetKeypadProvider } from '@/src/training/SetKeypad';
+import { useWorkoutUnits } from '@/src/training/use-workout-units';
+import { WorkoutElapsed, WorkoutMetrics } from '@/src/training/WorkoutMetrics';
+import { createWorkoutClock } from '@/src/training/workout-clock';
 import { RestTimer, type RestStartRequest } from '@/src/training/RestTimer';
 import { SessionSummarySheet, buildSessionSummary, type SessionSummary } from '@/src/training/SessionSummarySheet';
 import { SetTypeSheet } from '@/src/training/SetTypeSheet';
 import { SetOptionsSheet } from '@/src/training/SetOptionsSheet';
 import { RestSecondsSheet } from '@/src/training/RestSecondsSheet';
+import { sessionExerciseIds } from '@/src/training/session-exercises';
 import { summarizeRecordedMuscles } from '@/src/training/muscle-summary';
-import { formatDuration } from '@/src/training/format-rest';
-import { BodyMuscleMap } from '@/src/progress/body-muscle-map';
+import { BodyMuscleMap, WorkoutMusclePreview, type MuscleModel } from '@/src/progress/body-muscle-map';
 import { cachedExerciseSummaries } from '@/src/db/database';
 import { BottomSheet } from '@/src/ui/bottom-sheet';
 import { AppIcon } from '@/src/ui/icon';
@@ -33,13 +39,14 @@ import {
   Card, PrimaryButton, Screen, ScreenHeader, SectionHeader, SyncStatus, textStyles,
 } from '@/src/ui/components';
 import { theme } from '@/src/ui/theme';
-import type { LocalWorkoutSet } from '@/src/training/workout-domain';
+import { hasValidSetResult, isCompletedSet, type LocalWorkoutSet } from '@/src/training/workout-domain';
 
 type ExerciseInfo = {
   id: string;
   name: string;
   muscleGroup: Exercise['muscleGroup'] | null;
   category: string | null;
+  equipment?: string;
   imageUrl: string | null;
   imagePath: string | null;
   targetWeightKg?: number | null;
@@ -49,6 +56,7 @@ type ExerciseInfo = {
 export default function TrainScreen() {
   const insets = useContext(SafeAreaInsetsContext);
   const session = useSessionStore((state) => state.session)!;
+  const units = useWorkoutUnits(session);
   const sex = useSessionStore((state) => state.user?.biologicalSex);
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -62,12 +70,18 @@ export default function TrainScreen() {
   const setSetCompleted = useTrainingStore((state) => state.setSetCompleted);
   const changeSetType = useTrainingStore((state) => state.changeSetType);
   const deleteSet = useTrainingStore((state) => state.deleteSet);
+  const editExercises = useTrainingStore((state) => state.editExercises);
   const renameWorkout = useTrainingStore((state) => state.renameWorkout);
   const cancelWorkout = useTrainingStore((state) => state.cancelWorkout);
   const finishWorkout = useTrainingStore((state) => state.finishWorkout);
 
+  const [routineEditorOpen, setRoutineEditorOpen] = useState(false);
+  const needsRoutineCatalog = !workout && routineEditorOpen;
   const exercisesQuery = useQuery({
-    enabled: !workout,
+    enabled: needsRoutineCatalog,
+    subscribed: needsRoutineCatalog,
+    networkMode: 'always',
+    gcTime: 0,
     queryKey: ['exercises', session.userId, session.version, search.trim(), page],
     queryFn: ({ signal }) => loadExercises(session, { search, page, signal }),
   });
@@ -88,35 +102,32 @@ export default function TrainScreen() {
 
   const [pickedExercises, setPickedExercises] = useState<Record<string, Exercise>>({});
   const [pickerVisible, setPickerVisible] = useState(false);
+  const [replacementId, setReplacementId] = useState<string | null>(null);
   const [typeSet, setTypeSet] = useState<LocalWorkoutSet | null>(null);
   const [optionsSet, setOptionsSet] = useState<{ set: LocalWorkoutSet; ordinal: string } | null>(null);
   const [restExerciseId, setRestExerciseId] = useState<string | null>(null);
   const [exerciseOptionsId, setExerciseOptionsId] = useState<string | null>(null);
+  const [offlineCatalogOpen, setOfflineCatalogOpen] = useState(false);
+  const [orderDraft, setOrderDraft] = useState<{ workoutId: string; initialOrder: string[] } | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
   const [restRequest, setRestRequest] = useState<RestStartRequest | null>(null);
   const [summary, setSummary] = useState<SessionSummary | null>(null);
-  const [showMap, setShowMap] = useState(false);
-  const [now, setNow] = useState(Date.now);
+  const [mapWorkoutId, setMapWorkoutId] = useState<string | null>(null);
+  const [anatomyModel, setAnatomyModel] = useState<MuscleModel>();
   const restSequence = useRef(0);
-
-  useEffect(() => {
-    if (!workout || workout.status !== 'ACTIVE') return;
-    const interval = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(interval);
-  }, [workout]);
+  const startMs = workout ? Date.parse(workout.startedAt) : 0;
+  const endMs = workout?.endedAt ? Date.parse(workout.endedAt) : null;
+  const isClockRunning = workout?.status === 'ACTIVE';
+  const workoutClock = useMemo(
+    () => createWorkoutClock(startMs, endMs, isClockRunning),
+    [startMs, endMs, isClockRunning],
+  );
 
   const routine = routinesQuery.data?.items.find((item) => item.id === workout?.routineId);
   const setExerciseIds = [...new Set(workout?.sets.map((set) => set.exerciseId) ?? [])];
   const routineExerciseIds = routine?.exercises.map((item) => item.exerciseId) ?? [];
-  // A routine defines the order; without one, the order is the first appearance
-  // of each exercise in the session. Every id must be listed exactly once.
-  const primaryExerciseIds = routineExerciseIds.length > 0 ? routineExerciseIds : setExerciseIds;
-  const exerciseIds = [
-    ...primaryExerciseIds,
-    ...setExerciseIds.filter((id) => !primaryExerciseIds.includes(id)),
-    ...Object.keys(pickedExercises).filter((id) => !primaryExerciseIds.includes(id) && !setExerciseIds.includes(id)),
-  ];
+  const exerciseIds = workout ? sessionExerciseIds(workout, routineExerciseIds) : [];
   const summariesQuery = useQuery({
     enabled: Boolean(workout) && setExerciseIds.length > 0,
     queryKey: ['workout-exercises', session.userId, session.version, setExerciseIds],
@@ -132,6 +143,7 @@ export default function TrainScreen() {
         name: summary.name,
         muscleGroup: summary.muscleGroup as Exercise['muscleGroup'] | null,
         category: summary.category,
+        equipment: summary.equipment,
         imageUrl: summary.imageUrl,
         imagePath: summary.imagePath,
       });
@@ -143,6 +155,7 @@ export default function TrainScreen() {
         name: item.exercise.name,
         muscleGroup: item.exercise.muscleGroup,
         category: item.exercise.category,
+        equipment: item.exercise.equipment,
         imageUrl: null,
         imagePath: item.exercise.imagePath,
         targetWeightKg: item.targetWeightKg,
@@ -155,6 +168,7 @@ export default function TrainScreen() {
         name: exercise.name,
         muscleGroup: exercise.muscleGroup,
         category: exercise.category,
+        equipment: exercise.equipment,
         imageUrl: exercise.imageUrl,
         imagePath: exercise.imagePath,
       });
@@ -165,6 +179,7 @@ export default function TrainScreen() {
         name: exercise.name,
         muscleGroup: exercise.muscleGroup,
         category: exercise.category,
+        equipment: exercise.equipment,
         imageUrl: exercise.imageUrl,
         imagePath: exercise.imagePath,
       });
@@ -188,19 +203,14 @@ export default function TrainScreen() {
         />
         <SyncStatus state={syncState} localSaveState={localSaveState} />
         {error ? <Text accessibilityRole="alert" style={textStyles.error}>{error}</Text> : null}
-        <Card style={styles.startCard}>
-          <View style={styles.startIcon}>
-            <AppIcon color={theme.colors.primary} name="fitness_center" size={26} />
-          </View>
-          <Text style={textStyles.heading}>No hay una sesión activa.</Text>
-          <Text style={textStyles.muted}>Empieza cuando quieras: cada serie se guarda en este dispositivo.</Text>
-          <PrimaryButton
-            icon={<AppIcon color={theme.colors.onPrimary} name="add" size={20} />}
-            onPress={() => { setSummary(null); void startWorkout(); }}
-          >
-            Iniciar sesión libre
-          </PrimaryButton>
-        </Card>
+        <Text style={textStyles.muted}>No hay una sesión activa.</Text>
+        <PrimaryButton
+          variant="secondary"
+          icon={<AppIcon color={theme.colors.primary} name="add" size={20} />}
+          onPress={() => { setSummary(null); void startWorkout(); }}
+        >
+          Iniciar sesión libre
+        </PrimaryButton>
         {routinesQuery.isLoading ? <Text style={textStyles.muted}>Cargando rutinas…</Text> : null}
         {routinesQuery.isError ? <Text accessibilityRole="alert" style={textStyles.error}>{routinesQuery.error.message}</Text> : null}
         {routinesQuery.data?.notice ? <Text style={textStyles.muted}>{routinesQuery.data.notice}</Text> : null}
@@ -220,6 +230,7 @@ export default function TrainScreen() {
           catalogSource={exercisesQuery.data?.source ?? null}
           catalogSuccess={exercisesQuery.isSuccess}
           exercises={exercises}
+          onCatalogEditorChange={setRoutineEditorOpen}
           onChangePage={changePage}
           onRetryCatalog={() => void exercisesQuery.refetch()}
           onSearchChange={changeSearch}
@@ -235,14 +246,17 @@ export default function TrainScreen() {
   }
 
   const active = workout.status === 'ACTIVE';
-  const elapsedMs = Math.max(0, (workout.endedAt ? new Date(workout.endedAt).getTime() : now) - new Date(workout.startedAt).getTime());
-  const completedSets = workout.sets.filter((set) => set.completedAt !== null
-    && setTypeOf(set) !== 'WARMUP' && ((set.reps ?? 0) > 0 || (set.durationS ?? 0) > 0));
+  const isCardio = (exerciseId: string) => {
+    const data = info.get(exerciseId);
+    return data?.category?.toUpperCase() === 'CARDIO' || data?.muscleGroup === 'CARDIO';
+  };
+  const usefulCompletedSets = workout.sets.filter((set) => isCompletedSet(set, isCardio(set.exerciseId) ? true : undefined));
+  const completedSets = usefulCompletedSets.filter((set) => setTypeOf(set) !== 'WARMUP');
   const volumeKg = completedSets.reduce((total, set) => total + (set.weightKg ?? 0) * (set.reps ?? 0), 0);
   const pendingSets = workout.sets.filter((set) => set.completedAt === null
-    && ((set.reps ?? 0) > 0 || (set.durationS ?? 0) > 0)).length;
+    && hasValidSetResult(set, isCardio(set.exerciseId) ? true : undefined)).length;
   const muscleSummary = summarizeRecordedMuscles(
-    workout.sets,
+    usefulCompletedSets,
     [...info.values()].filter((item): item is ExerciseInfo & { muscleGroup: Exercise['muscleGroup'] } => item.muscleGroup !== null)
       .map((item) => ({ id: item.id, muscleGroup: item.muscleGroup })),
   );
@@ -262,8 +276,11 @@ export default function TrainScreen() {
 
   async function toggleSet(set: LocalWorkoutSet) {
     const completing = set.completedAt === null;
+    const timed = isCardio(set.exerciseId);
+    if (completing && !hasValidSetResult(set, timed)) return;
     if (completing) void Haptics.selectionAsync().catch(() => undefined);
-    await setSetCompleted(set.clientId, completing);
+    if (timed) await setSetCompleted(set.clientId, completing, true);
+    else await setSetCompleted(set.clientId, completing);
     if (!completing) return;
     const type = setTypeOf(set);
     const seconds = restSecondsForSetType(baseRest(set.exerciseId), type);
@@ -280,23 +297,75 @@ export default function TrainScreen() {
   async function addExerciseSet(exerciseId: string) {
     const targets = info.get(exerciseId);
     await addSet(exerciseId, {
-      weightKg: targets?.targetWeightKg ?? undefined,
-      reps: targets?.targetReps ?? undefined,
+      weightKg: isCardio(exerciseId) ? null : targets?.targetWeightKg ?? undefined,
+      reps: isCardio(exerciseId) ? null : targets?.targetReps ?? undefined,
     });
     void Haptics.selectionAsync().catch(() => undefined);
   }
 
-  async function addFromPicker(exercise: Exercise) {
-    setPickedExercises((current) => ({ ...current, [exercise.id]: exercise }));
+  const canEditExercises = active && localSaveState !== 'saving' && (!workout.routineId || !routinesQuery.isPending);
+
+  function closePicker() {
     setPickerVisible(false);
-    await addSet(exercise.id);
-    void Haptics.selectionAsync().catch(() => undefined);
+    setReplacementId(null);
   }
 
-  async function removeExercise(exerciseId: string) {
-    const sets = workout!.sets.filter((set) => set.exerciseId === exerciseId);
-    for (const set of sets) await deleteSet(set.clientId);
+  async function addFromPicker(exercise: Exercise) {
+    const target = replacementId;
+    if (!target) {
+      setPickedExercises((current) => ({ ...current, [exercise.id]: exercise }));
+      closePicker();
+      await addSet(exercise.id);
+      void Haptics.selectionAsync().catch(() => undefined);
+      return;
+    }
+    if (target === exercise.id) { closePicker(); return; }
+    if (exerciseIds.includes(exercise.id)) {
+      closePicker();
+      Alert.alert('Ya está en la sesión', 'Escoge un ejercicio que todavía no esté en esta sesión.');
+      return;
+    }
+    closePicker();
+    const rows = workout!.sets.filter((row) => row.exerciseId === target);
+    const replace = async (discardCompleted = false) => {
+      try {
+        setPickedExercises((current) => ({ ...current, [exercise.id]: exercise }));
+        await editExercises(workout!.clientId, routineExerciseIds, {
+          kind: 'replace', exerciseId: target, replacementId: exercise.id, discardCompleted,
+        });
+      } catch (reason) {
+        Alert.alert('No se pudo cambiar', reason instanceof Error ? reason.message : undefined);
+      }
+    };
+    if (rows.some((row) => row.completedAt !== null || row.weightKg !== null || row.reps !== null || row.durationS !== null)) {
+      Alert.alert('¿Cambiar ejercicio?', 'Se quitarán las series del ejercicio anterior. El nuevo empezará sin datos.', [
+        { text: 'Conservar', style: 'cancel' },
+        { text: 'Cambiar', style: 'destructive', onPress: () => void replace(true) },
+      ]);
+    } else {
+      await replace();
+    }
+  }
+
+  function confirmRemoveExercise(exerciseId: string) {
     setExerciseOptionsId(null);
+    Alert.alert('Eliminar ejercicio', 'Se quitará el ejercicio y sus series de esta sesión, no de tu rutina guardada.', [
+      { text: 'Conservar', style: 'cancel' },
+      { text: 'Eliminar', style: 'destructive', onPress: () => void editExercises(workout!.clientId, routineExerciseIds, {
+        kind: 'remove', exerciseId, discardCompleted: true,
+      }).catch((reason) => Alert.alert('No se pudo eliminar', reason instanceof Error ? reason.message : undefined)) },
+    ]);
+  }
+
+  async function saveExerciseOrder(order: string[]) {
+    if (!orderDraft || workout?.clientId !== orderDraft.workoutId || !canEditExercises) return;
+    try {
+      await editExercises(orderDraft.workoutId, routineExerciseIds, { kind: 'reorder', expectedOrder: orderDraft.initialOrder, order });
+      setOrderDraft(null);
+    } catch (reason) {
+      setOrderDraft(null);
+      Alert.alert('No se pudo cambiar el orden', reason instanceof Error ? reason.message : undefined);
+    }
   }
 
   function confirmFinish() {
@@ -347,6 +416,7 @@ export default function TrainScreen() {
   }
 
   return (
+    <SetKeypadProvider>
     <View style={styles.screen}>
       <View style={[styles.header, { paddingTop: (insets?.top ?? 0) + theme.spacing.sm }]}>
         <Pressable
@@ -356,12 +426,12 @@ export default function TrainScreen() {
           onPress={() => { setNameDraft(workout.name); setRenaming(true); }}
           style={styles.headerIdentity}
         >
-          <Text style={styles.headerEyebrow}>{active ? 'SESIÓN ACTIVA' : 'SESIÓN FINALIZADA'}</Text>
+          <Text style={styles.headerEyebrow}>{active ? 'Sesión activa' : 'Sesión finalizada'}</Text>
           <View style={styles.headerTitleRow}>
-            <Text numberOfLines={1} style={styles.headerTitle}>{workout.name}</Text>
+            <Text numberOfLines={2} style={styles.headerTitle}>{workout.name}</Text>
             <AppIcon color={theme.colors.textDim} name="edit" size={15} />
           </View>
-          <Text style={styles.headerMeta}>{formatDuration(elapsedMs)}{workout.status === 'COMPLETED' ? ' · finalizando…' : ''}</Text>
+          <Text style={styles.headerMeta}><WorkoutElapsed clock={workoutClock} />{workout.status === 'COMPLETED' ? ' · finalizando…' : ''}</Text>
         </Pressable>
         <Pressable
           accessibilityLabel="Terminar"
@@ -371,44 +441,37 @@ export default function TrainScreen() {
           onPress={confirmFinish}
           style={[styles.finish, !active && styles.disabled]}
         >
-          <AppIcon color={theme.colors.onPrimary} name="check" size={18} />
           <Text style={styles.finishText}>{workout.status === 'COMPLETED' ? 'Finalizando…' : 'Terminar'}</Text>
         </Pressable>
+        {active ? <WorkoutMusclePreview distribution={muscleSummary.groups} sex={sex} chosenModel={anatomyModel} onPress={() => setMapWorkoutId(workout.clientId)} /> : null}
       </View>
 
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
-        <View style={styles.metrics}>
-          <Metric icon="timer" label="Duración" value={formatDuration(elapsedMs)} />
-          <Metric icon="monitor_weight" label="Volumen" value={`${volumeKg.toLocaleString('es-CO', { maximumFractionDigits: 1 })} kg`} />
-          <Metric icon="stacked_bar_chart" label="Series" value={String(completedSets.length)} />
+        <View style={styles.sessionOverview}>
+          <WorkoutMetrics hideDuration={active} clock={workoutClock} volumeKg={volumeKg} completedSets={completedSets.length} />
+          {active ? <SyncStatus compact localSaveState={localSaveState} state={syncState} /> : null}
+          {muscleSummary.groups.length > 0 || muscleSummary.unclassifiedSets > 0 ? <View style={styles.muscleHeader}>
+            <View style={styles.muscleCopy}>
+              <Text style={styles.muscleTitle}>Trabajo muscular</Text>
+              <Text numberOfLines={2} style={textStyles.muted}>
+                {[
+                  ...muscleSummary.groups.slice(0, 2).map((item) => `${muscleGroupLabel(item.muscleGroup)} ${item.workingSets}`),
+                  ...(muscleSummary.groups.length > 2 ? [`+${muscleSummary.groups.length - 2} grupos`] : []),
+                  ...(muscleSummary.unclassifiedSets > 0 ? [`${muscleSummary.unclassifiedSets} sin clasificar`] : []),
+                ].join(' · ')}
+              </Text>
+            </View>
+            {active ? <Pressable accessibilityLabel="Ver mapa muscular de la sesión" accessibilityRole="button" onPress={() => setMapWorkoutId(workout.clientId)} style={styles.mapToggle}>
+              <Text style={styles.link}>Ver mapa</Text>
+              <AppIcon color={theme.colors.primary} name="open_in_full" size={16} />
+            </Pressable> : null}
+          </View> : null}
         </View>
 
-        {active ? <SyncStatus localSaveState={localSaveState} state={syncState} /> : null}
-
-        {muscleSummary.groups.length > 0 || muscleSummary.unclassifiedSets > 0 ? <Card style={styles.muscleCard}>
-          <View style={styles.muscleHeader}>
-            <Text style={textStyles.heading}>Trabajo muscular</Text>
-            <Pressable accessibilityLabel="Ver mapa muscular de la sesión" accessibilityRole="button" onPress={() => setShowMap((value) => !value)} style={styles.mapToggle}>
-              <Text style={styles.link}>{showMap ? 'Ocultar mapa' : 'Ver mapa'}</Text>
-              <AppIcon color={theme.colors.primary} name={showMap ? 'keyboard_arrow_up' : 'keyboard_arrow_down'} size={18} />
-            </Pressable>
-          </View>
-          <Text style={textStyles.muted}>Estimación en vivo por series no-calentamiento registradas.</Text>
-          {muscleSummary.groups.map((item) => (
-            <View key={item.muscleGroup} style={styles.muscleRow}>
-              <View style={styles.muscleDot} />
-              <Text style={[textStyles.body, styles.muscleLabel]}>{muscleGroupLabel(item.muscleGroup)}</Text>
-              <Text style={textStyles.muted}>{item.workingSets} {item.workingSets === 1 ? 'serie' : 'series'}</Text>
-            </View>
-          ))}
-          {muscleSummary.unclassifiedSets > 0 ? <Text style={textStyles.muted}>Algunas series no se clasifican porque su ejercicio no está en la copia local del catálogo.</Text> : null}
-          {showMap && muscleSummary.groups.length > 0 ? <BodyMuscleMap distribution={muscleSummary.groups} sex={sex} /> : null}
-        </Card> : null}
-
-        <SectionHeader
-          detail={`${exerciseIds.length} ${exerciseIds.length === 1 ? 'ejercicio' : 'ejercicios'}`}
-          title="Ejercicios"
-        />
+        <View style={styles.exerciseSection}>
+          <Text accessibilityRole="header" style={textStyles.heading}>Ejercicios</Text>
+          <Text style={textStyles.muted}>{exerciseIds.length} {exerciseIds.length === 1 ? 'ejercicio' : 'ejercicios'}</Text>
+        </View>
 
         {exerciseIds.map((exerciseId) => {
           const data = info.get(exerciseId)!;
@@ -419,7 +482,9 @@ export default function TrainScreen() {
             id: exerciseId,
             name: data.name,
             muscleGroup: data.muscleGroup ?? null,
-            timed: data.category?.toUpperCase() === 'CARDIO' || data.muscleGroup === 'CARDIO',
+            timed: isCardio(exerciseId),
+            bodyweight: data.equipment === 'BODYWEIGHT',
+            bodyWeightKg: workout.exerciseBodyWeightsKg?.[exerciseId] ?? null,
             thumbnailUrl: mediaUrl(data.imageUrl ?? data.imagePath, API_BASE_URL),
             restSeconds: rest,
             shortRestSeconds: restSecondsForSetType(rest, 'WARMUP'),
@@ -431,22 +496,30 @@ export default function TrainScreen() {
             sets,
           };
           return <ExerciseCard
-            compact={false}
+            compact
             editable={active}
             exercise={model}
             key={exerciseId}
             onAddSet={() => void addExerciseSet(exerciseId)}
-            onChangeSet={(set, changes) => void updateSet(set.clientId, changes)}
+            onChangeSet={(set, changes) => {
+              if (isCardio(exerciseId)) void updateSet(set.clientId, changes, true);
+              else void updateSet(set.clientId, changes);
+            }}
             onOpenExercise={() => setExerciseOptionsId(exerciseId)}
             onOpenRest={() => setRestExerciseId(exerciseId)}
             onOptionsSet={(set) => setOptionsSet({ set, ordinal: version(set) })}
             onToggleSet={(set) => void toggleSet(set)}
             onTypeSet={(set) => setTypeSet(set)}
             owner={session}
+            weightUnit={units.weightFor(exerciseId)}
+            distanceUnit={units.distanceFor(exerciseId)}
+            onWeightUnitChange={(unit) => units.setWeight(exerciseId, unit)}
+            onDistanceUnitChange={(unit) => units.setDistance(exerciseId, unit)}
+            onBodyWeightChange={(value) => void editExercises(workout.clientId, routineExerciseIds, { kind: 'body-weight', exerciseId, value })}
           />;
         })}
 
-        {active ? <Pressable accessibilityLabel="Agregar ejercicio" accessibilityRole="button" onPress={() => setPickerVisible(true)} style={styles.addExercise}>
+        {active ? <Pressable accessibilityLabel="Agregar ejercicio" accessibilityRole="button" onPress={() => { setReplacementId(null); setPickerVisible(true); }} style={styles.addExercise}>
           <View style={styles.addExerciseIcon}>
             <AppIcon color={theme.colors.primary} name="add" size={20} />
           </View>
@@ -461,6 +534,17 @@ export default function TrainScreen() {
         </Pressable> : null}
         <View style={{ height: 96 }} />
       </ScrollView>
+
+      {active && mapWorkoutId === workout.clientId ? <BottomSheet visible title="Anatomía en vivo" onClose={() => setMapWorkoutId(null)}>
+        {muscleSummary.groups.length > 0 ? <View style={styles.muscleCopy}>
+          <Text style={styles.muscleTitle}>Series de trabajo por músculo</Text>
+          {muscleSummary.groups.map((item) => (
+            <Text key={item.muscleGroup} style={textStyles.muted}>{muscleGroupLabel(item.muscleGroup)}: {item.workingSets} {item.workingSets === 1 ? 'serie' : 'series'}</Text>
+          ))}
+        </View> : null}
+        {muscleSummary.unclassifiedSets > 0 ? <Text style={textStyles.muted}>Hay series sin clasificar porque su ejercicio no está disponible en el catálogo local.</Text> : null}
+        <BodyMuscleMap distribution={muscleSummary.groups} sex={sex} mode="live" chosenModel={anatomyModel} onChooseModel={setAnatomyModel} />
+      </BottomSheet> : null}
 
       {active ? <RestTimer
         key={JSON.stringify([session.serverUrl, session.userId, session.version, workout.clientId])}
@@ -519,31 +603,40 @@ export default function TrainScreen() {
         visible={restExerciseId !== null}
       />
 
-      <BottomSheet onClose={() => setExerciseOptionsId(null)} title={info.get(exerciseOptionsId ?? '')?.name ?? 'Ejercicio'} visible={exerciseOptionsId !== null}>
-        <PrimaryButton onPress={() => { const id = exerciseOptionsId; setExerciseOptionsId(null); if (id) void addExerciseSet(id); }}>
+      {active && orderDraft?.workoutId === workout.clientId ? <ExerciseOrderSheet
+        initialOrder={orderDraft.initialOrder}
+        labelFor={(id) => info.get(id)?.name ?? 'Ejercicio'}
+        saving={!canEditExercises}
+        onClose={() => setOrderDraft(null)}
+        onSave={(order) => void saveExerciseOrder(order)}
+      /> : null}
+      {active && exerciseOptionsId ? <BottomSheet onClose={() => setExerciseOptionsId(null)} title={info.get(exerciseOptionsId)?.name ?? 'Ejercicio'} visible>
+        <PrimaryButton disabled={!canEditExercises} onPress={() => { setExerciseOptionsId(null); void addExerciseSet(exerciseOptionsId); }}>
           Agregar serie
         </PrimaryButton>
-        <PrimaryButton
-          disabled={!workout.sets.some((set) => set.exerciseId === exerciseOptionsId)}
-          onPress={() => {
-            const id = exerciseOptionsId;
-            if (!id) return;
-            Alert.alert('Eliminar ejercicio', 'Se quitarán sus series de esta sesión. Las series ya sincronizadas se eliminarán al reconectar.', [
-              { text: 'Conservar', style: 'cancel' },
-              { text: 'Eliminar', style: 'destructive', onPress: () => void removeExercise(id) },
-            ]);
-          }}
-        >
-          Eliminar de la sesión
-        </PrimaryButton>
-      </BottomSheet>
+        <PrimaryButton disabled={!canEditExercises} variant="secondary" onPress={() => {
+          setExerciseOptionsId(null);
+          setReplacementId(exerciseOptionsId);
+          setPickerVisible(true);
+        }}>Cambiar ejercicio</PrimaryButton>
+        <PrimaryButton disabled={!canEditExercises || exerciseIds.length < 2} variant="secondary" onPress={() => {
+          setExerciseOptionsId(null);
+          setOrderDraft({ workoutId: workout.clientId, initialOrder: exerciseIds });
+        }}>Cambiar orden</PrimaryButton>
+        <PrimaryButton disabled={!canEditExercises} variant="danger" onPress={() => confirmRemoveExercise(exerciseOptionsId)}>Eliminar de la sesión</PrimaryButton>
+      </BottomSheet> : null}
 
       <ExercisePicker
-        onClose={() => setPickerVisible(false)}
+        onClose={closePicker}
+        onOpenOfflineCatalog={() => { closePicker(); setOfflineCatalogOpen(true); }}
         onPick={(exercise) => void addFromPicker(exercise)}
+        purpose={replacementId ? 'replace' : undefined}
         session={session}
-        visible={pickerVisible}
+        visible={active && pickerVisible}
       />
+      {active && offlineCatalogOpen ? <BottomSheet visible title="Catálogo sin conexión" onClose={() => setOfflineCatalogOpen(false)}>
+        <OfflineCatalogCard embedded session={session} />
+      </BottomSheet> : null}
 
       <BottomSheet
         footer={<PrimaryButton disabled={!active || nameDraft.trim().length === 0} onPress={() => {
@@ -568,18 +661,7 @@ export default function TrainScreen() {
 
       <SessionSummarySheet onClose={() => setSummary(null)} summary={summary} />
     </View>
-  );
-}
-
-function Metric({ label, value, icon }: { label: string; value: string; icon: Parameters<typeof AppIcon>[0]['name'] }) {
-  return (
-    <View style={styles.metric}>
-      <View style={styles.metricTop}>
-        <Text style={styles.metricLabel}>{label}</Text>
-        <AppIcon color={theme.colors.textDim} name={icon} size={15} />
-      </View>
-      <Text numberOfLines={1} style={styles.metricValue}>{value}</Text>
-    </View>
+    </SetKeypadProvider>
   );
 }
 
@@ -595,9 +677,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: theme.spacing.md,
   },
   headerIdentity: { flex: 1, justifyContent: 'center', minHeight: 48 },
-  headerEyebrow: { color: theme.colors.primary, fontSize: 10, fontWeight: '800', letterSpacing: 1.1 },
+  headerEyebrow: { color: theme.colors.textMuted, fontSize: 11, fontWeight: '600' },
   headerTitleRow: { alignItems: 'center', flexDirection: 'row', gap: 6 },
-  headerTitle: { color: theme.colors.text, flexShrink: 1, fontSize: 20, fontWeight: '800', letterSpacing: -0.3 },
+  headerTitle: { color: theme.colors.text, flexShrink: 1, fontSize: 18, fontWeight: '700' },
   headerMeta: { color: theme.colors.textMuted, fontSize: 12, fontVariant: ['tabular-nums'] },
   finish: {
     alignItems: 'center',
@@ -606,42 +688,19 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 5,
     justifyContent: 'center',
-    minHeight: 42,
-    minWidth: 104,
-    paddingHorizontal: 14,
+    minHeight: 48,
+    minWidth: 74,
+    paddingHorizontal: 12,
   },
   finishText: { color: theme.colors.onPrimary, fontSize: 14, fontWeight: '800' },
   content: { gap: theme.spacing.md, padding: theme.spacing.md },
-  startCard: { gap: theme.spacing.sm, padding: theme.spacing.lg },
-  startIcon: {
-    alignItems: 'center',
-    backgroundColor: theme.colors.primarySoft,
-    borderRadius: theme.radii.full,
-    height: 52,
-    justifyContent: 'center',
-    marginBottom: 2,
-    width: 52,
-  },
-  metrics: { flexDirection: 'row', gap: theme.spacing.sm },
-  metric: {
-    backgroundColor: theme.colors.surface,
-    borderColor: theme.colors.border,
-    borderRadius: theme.radii.lg,
-    borderWidth: StyleSheet.hairlineWidth,
-    flex: 1,
-    gap: 4,
-    padding: 12,
-  },
-  metricTop: { alignItems: 'center', flexDirection: 'row', gap: 4, justifyContent: 'space-between' },
-  metricLabel: { color: theme.colors.textMuted, flexShrink: 1, fontSize: 10, fontWeight: '700', letterSpacing: 0.4, textTransform: 'uppercase' },
-  metricValue: { color: theme.colors.text, fontSize: 17, fontVariant: ['tabular-nums'], fontWeight: '800', letterSpacing: -0.2 },
-  muscleCard: { gap: theme.spacing.sm },
+  sessionOverview: { gap: 6 },
+  exerciseSection: { alignItems: 'baseline', flexDirection: 'row', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between' },
+  muscleCopy: { flex: 1, gap: 2 },
+  muscleTitle: { color: theme.colors.text, fontSize: 14, fontWeight: '600' },
   muscleHeader: { alignItems: 'center', flexDirection: 'row', gap: 8, justifyContent: 'space-between' },
   mapToggle: { alignItems: 'center', flexDirection: 'row', gap: 2, justifyContent: 'center', minHeight: 44 },
   link: { color: theme.colors.primary, fontSize: 13, fontWeight: '700' },
-  muscleRow: { alignItems: 'center', flexDirection: 'row', gap: theme.spacing.sm },
-  muscleDot: { backgroundColor: theme.colors.primary, borderRadius: 99, height: 6, width: 6 },
-  muscleLabel: { flex: 1 },
   addExercise: {
     alignItems: 'center',
     backgroundColor: theme.colors.surface,

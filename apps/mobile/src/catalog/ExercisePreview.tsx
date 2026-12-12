@@ -1,4 +1,3 @@
-import { Image } from 'expo-image';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { MobileSession } from '../api/client';
@@ -31,10 +30,8 @@ export function ExercisePreview({ exercise, session, onClose }: {
     <Text style={textStyles.body}>Equipo: {exercise.equipmentLabel ?? exercise.equipment}</Text>
     <Text style={textStyles.body}>Músculo: {muscleTargetLabel(exercise.target, exercise.muscleGroup)}</Text>
     {exercise.description ? <Text style={textStyles.body}>{exercise.description}</Text> : null}
-    {source ? playingGif
-      ? <Image accessibilityLabel={`Demostración de ${exercise.name}`} cachePolicy="none" contentFit="contain" source={{ uri: source }} style={styles.media} />
-      : <CachedThumbnail cache={mobileThumbnailCache} label={`Demostración de ${exercise.name}`} owner={session} url={source} style={styles.media} />
-    : <Text style={textStyles.muted}>Este ejercicio no tiene imagen ni demostración.</Text>}
+    {source ? <CachedThumbnail allowAnimation={playingGif} cache={mobileThumbnailCache} label={`Demostración de ${exercise.name}`} owner={session} url={source} style={styles.media} />
+    : <Text style={textStyles.muted}>{gif ? 'Este ejercicio tiene una demostración en GIF.' : 'Este ejercicio no tiene imagen ni demostración.'}</Text>}
     {exercise.attribution ? <Text style={textStyles.muted}>{exercise.attribution}</Text> : null}
     {gif ? <PrimaryButton onPress={() => setPlayingGif((value) => !value)} variant="secondary">
       {playingGif ? 'Detener demostración' : 'Reproducir GIF'}

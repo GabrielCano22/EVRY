@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
 import { RoutineManager } from './RoutineManager';
@@ -220,6 +220,19 @@ it('previews catalog details, image and attribution and loads GIF only after pla
   expect(screen.getByText('1. Sentadilla')).toBeTruthy();
 });
 
+it('opens one preview directly under its exercise and lets the user hide it', async () => {
+  await show({ routines: [] });
+  await fireEvent.press(screen.getByRole('button', { name: 'Crear rutina' }));
+  await fireEvent.press(screen.getByRole('button', { name: 'Ver Sentadilla' }));
+  expect(within(screen.getByTestId('routine-catalog-exercise-1')).getByLabelText('Vista previa de Sentadilla')).toBeTruthy();
+  await fireEvent.press(screen.getByRole('button', { name: 'Ver Peso muerto' }));
+  expect(screen.queryByLabelText('Vista previa de Sentadilla')).toBeNull();
+  expect(within(screen.getByTestId('routine-catalog-exercise-2')).getByLabelText('Vista previa de Peso muerto')).toBeTruthy();
+  await fireEvent.press(screen.getByRole('button', { name: 'Ocultar Peso muerto' }));
+  expect(screen.queryByLabelText('Vista previa de Peso muerto')).toBeNull();
+  expect(screen.queryByText('1. Peso muerto')).toBeNull();
+});
+
 it('prevents an exercise from being added twice', async () => {
   await show({ routines: [] });
   await fireEvent.press(screen.getByRole('button', { name: 'Crear rutina' }));
@@ -344,4 +357,16 @@ it('disables an already open editor and delete confirmation when routines become
   await view.rerender(<QueryClientProvider client={queryClient}>{manager({ routinesStale: true })}</QueryClientProvider>);
   expect(screen.getByText('¿Eliminar la rutina Piernas?')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Confirmar eliminación' })).toBeDisabled();
+});
+
+it("places today's scheduled routine first without hiding other routines", async () => {
+  const today = (new Date().getDay() + 6) % 7;
+  const other = { ...routine, id: 'other-routine', name: 'Otra rutina', dayOfWeek: (today + 1) % 7 };
+  const scheduled = { ...routine, id: 'today-routine', name: 'Rutina programada', dayOfWeek: today };
+  await show({ routines: [other, scheduled] });
+  expect(screen.getByText('Para hoy')).toBeTruthy();
+  const startButtons = screen.getAllByRole('button', { name: /^Iniciar / });
+  expect(startButtons.map((button) => button.props.accessibilityLabel)).toEqual([
+    'Iniciar Rutina programada', 'Iniciar Otra rutina',
+  ]);
 });

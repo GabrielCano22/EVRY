@@ -219,7 +219,7 @@ export default function PaginaRegistro() {
 
         <p className="text-center font-body-md text-sm text-on-surface-variant pb-md">
           ¿Ya tienes cuenta?{' '}
-          <Link href="/login" className="text-primary hover:underline">
+          <Link href="/login" className="text-primary underline underline-offset-2">
             Ingresar
           </Link>
         </p>

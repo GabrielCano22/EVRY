@@ -51,6 +51,7 @@ export async function loadExercises(session: MobileSession, options: {
   page?: number;
   equipment?: Exercise['equipment'];
   muscleGroup?: Exercise['muscleGroup'];
+  requireServer?: boolean;
   signal?: AbortSignal;
 } = {}): Promise<ExerciseResult> {
   assertCurrentMobileSession(session);
@@ -78,15 +79,8 @@ export async function loadExercises(session: MobileSession, options: {
   } catch (error) {
     assertCurrentMobileSession(session);
     if (options.signal?.aborted || !temporaryFailure(error)) throw error;
-    // The local page cache is keyed by search and page only. Returning it for
-    // a filtered request would silently show exercises that do not match.
-    if (options.equipment || options.muscleGroup) {
-      throw apiError({
-        code: 'OFFLINE_CACHE_MISS',
-        message: 'Los filtros del catálogo necesitan conexión. Quita los filtros o reintenta.',
-      }, '');
-    }
-    const cached = await cachedExercisePage(session, q, page);
+    if (options.requireServer) throw new Error('Conecta EVRY al servidor para descargar el catálogo.');
+    const cached = await cachedExercisePage(session, q, page, 30, options);
     assertCurrentMobileSession(session);
     if (!cached.available) throw missingCache();
     return { items: cached.items, page: cached.page, limit: cached.limit, total: cached.total, hasMore: cached.hasMore, ...cachedInfo(cached.updatedAt, cached.damaged) };

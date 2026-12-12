@@ -12,6 +12,8 @@ export interface LocalWorkoutSet {
   weightKg: number | null;
   reps: number | null;
   durationS: number | null;
+  /** Device-local cardio metric, stored in metres regardless of display unit. */
+  distanceM?: number | null;
   rpe: number | null;
   isWarmup: boolean;
   /** Optional so workouts stored before set types existed stay byte-identical. */
@@ -36,15 +38,30 @@ export interface LocalWorkout {
   status: LocalWorkoutStatus;
   notes: string | null;
   routineId?: string | null;
+  /** Device-local layout of this session, independent of saved routine order. */
+  exerciseOrder?: string[];
+  /** Body mass entered for a bodyweight exercise; never treated as external load. */
+  exerciseBodyWeightsKg?: Record<string, number>;
   sets: LocalWorkoutSet[];
   deletedSetClientIds: string[];
+}
+
+export function hasValidSetResult(set: LocalWorkoutSet, timed?: boolean): boolean {
+  const duration = set.durationS;
+  const reps = set.reps;
+  const validDuration = duration !== null && Number.isInteger(duration) && duration > 0 && duration <= 86400;
+  const validReps = reps !== null && Number.isInteger(reps) && reps > 0;
+  return timed === true ? validDuration : timed === false ? validReps : validDuration || validReps;
+}
+
+export function isCompletedSet(set: LocalWorkoutSet, timed?: boolean): boolean {
+  return set.completedAt !== null && hasValidSetResult(set, timed);
 }
 
 export function hasUsefulSet(workout: LocalWorkout): boolean {
   // A set only counts once the lifter ticks it, matching the server rule that
   // rejects finishing a session without a completed useful set.
-  return workout.sets.some((set) => set.completedAt !== null
-    && ((set.reps ?? 0) > 0 || (set.durationS ?? 0) > 0));
+  return workout.sets.some((set) => isCompletedSet(set));
 }
 
 export function finishLocalWorkout(workout: LocalWorkout, now: Date = new Date()): LocalWorkout {

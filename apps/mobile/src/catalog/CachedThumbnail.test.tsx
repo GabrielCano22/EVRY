@@ -31,3 +31,10 @@ it('does not automatically load an animated GIF supplied as a thumbnail', async 
 
   expect(JSON.stringify(screen.getByLabelText('Miniatura').props.source)).not.toContain('.gif');
 });
+
+it('plays a locally stored GIF only when explicitly asked', async () => {
+  const gif = 'https://cdn.example.test/squat.gif';
+  const cache = { resolve: jest.fn(async () => 'file:///offline/squat.gif') };
+  await render(<CachedThumbnail allowAnimation cache={cache} owner={owner} url={gif} label="GIF" style={{ width: 72, height: 72 }} />);
+  await waitFor(() => expect(screen.getByLabelText('GIF').props.source).toEqual([{ uri: 'file:///offline/squat.gif' }]));
+});

@@ -17,9 +17,13 @@ import {
   type ProfileGoal,
   type ProfileUpdateInput,
 } from '@/src/profile/profile-form';
-import { Avatar, Card, ListRow, PrimaryButton, Screen, ScreenHeader, SectionHeader, textStyles } from '@/src/ui/components';
+import { Avatar, Card, PrimaryButton, Screen, textStyles } from '@/src/ui/components';
 import { AppIcon } from '@/src/ui/icon';
 import { theme } from '@/src/ui/theme';
+import { BottomSheet } from '@/src/ui/bottom-sheet';
+import { loadUiPreference, saveUiPreference } from '@/src/db/database';
+import { OfflineCatalogCard } from '@/src/catalog/OfflineCatalogCard';
+import { useWorkoutUnits } from '@/src/training/use-workout-units';
 import { RestPreferencesCard } from '@/src/training/RestPreferencesCard';
 import { useReadinessDay } from '@/src/profile/use-readiness-day';
 
@@ -64,7 +68,7 @@ type ProfileUpdateError = Error & {
   status?: number;
 };
 
-async function updateProfile(session: MobileSession, input: ProfileUpdateInput) {
+async function updateProfile(session: MobileSession, input: Partial<ProfileUpdateInput>) {
   const request = { body: input };
   const response = await withMobileAuth((client) => client.PATCH('/users/me', request), session);
   if (!response.data || response.error) {
@@ -105,7 +109,6 @@ const goalOptions: readonly { label: string; value: ProfileGoal }[] = [
 
 const profileFieldNames: readonly (keyof ProfileDraft)[] = [
   'name',
-  'biologicalSex',
   'birthDate',
   'goals',
   'trackCycle',
@@ -140,20 +143,61 @@ function currentCivilDate(): string {
 }
 
 export default function ProfileScreen() {
-  const session = useSessionStore((state) => state.session)!;
+  const session = useSessionStore((state) => state.session);
   const user = useSessionStore((state) => state.user);
+  if (!session || !user) return null;
+  return <ProfileContent key={JSON.stringify([session.serverUrl, session.userId, session.version])} session={session} currentUser={user} />;
+}
+
+function ProfileContent({ session, currentUser }: { session: MobileSession; currentUser: CurrentUser }) {
+  const units = useWorkoutUnits(session);
   const refreshUser = useSessionStore((state) => state.refreshUser);
   const logout = useSessionStore((state) => state.logout);
-  const currentUser = user!;
+  const offline = useSessionStore((state) => state.offline);
+  const [displayUser, setDisplayUser] = useState(currentUser);
+  const [panel, setPanel] = useState<'details' | 'cycle' | 'preferences' | 'alias' | null>(null);
+  const [readinessOpen, setReadinessOpen] = useState(false);
+  const [readinessVisited, setReadinessVisited] = useState(false);
+  const [aliasDraft, setAliasDraft] = useState('');
+  const queryClient = useQueryClient();
+  const scope = [session.serverUrl, session.userId, session.version];
+  const aliasKey = ['profile-alias', ...scope];
+  const alias = useQuery({ queryKey: aliasKey, networkMode: 'always', staleTime: Infinity,
+    queryFn: () => loadUiPreference(session, 'profile-alias-v1') });
+  const aliasMutation = useMutation({
+    mutationFn: async (raw: string) => {
+      const value = raw.trim().replace(/^@/, '').toLowerCase();
+      if (value && !/^[a-z0-9._]{3,24}$/.test(value)) throw new Error('Usa de 3 a 24 letras, números, puntos o guiones bajos.');
+      await saveUiPreference(session, 'profile-alias-v1', value);
+      return value;
+    },
+    onSuccess: (value) => {
+      if (!isCurrentMobileSession(session)) return;
+      queryClient.setQueryData(aliasKey, value);
+      setPanel('details');
+    },
+  });
+  const total = useQuery({ queryKey: ['profile-workout-count', ...scope], enabled: !offline,
+    retry: false, staleTime: 30_000,
+    queryFn: async ({ signal }) => {
+      const response = await withMobileAuth((client) => client.GET('/progress/overview', { params: { query: { period: 'all' } }, signal }), session);
+      const count = response.data?.summary?.sessionsCompleted;
+      if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) throw new Error('Total no disponible');
+      return count;
+    } });
+  const shownGoals = displayUser.goals.flatMap((goal) => goalOptions.filter((option) => option.value === goal).map((option) => option.label));
+
   const [draft, setDraft] = useState<ProfileDraft>(() => createProfileDraft(currentUser));
   const [profileErrors, setProfileErrors] = useState<ProfileErrors>({});
   const profileMutation = useMutation({
-    mutationFn: (input: ProfileUpdateInput) => updateProfile(session, input),
+    mutationFn: (input: Partial<ProfileUpdateInput>) => updateProfile(session, input),
     onError: (error: ProfileUpdateError) => {
       setProfileErrors(error.fieldErrors ?? {});
     },
     onSuccess: async (updatedUser) => {
-      const confirmedUser = { ...currentUser, ...updatedUser } as CurrentUser;
+      if (!isCurrentMobileSession(session)) return;
+      const confirmedUser = { ...displayUser, ...updatedUser, biologicalSex: displayUser.biologicalSex } as CurrentUser;
+      setDisplayUser(confirmedUser);
       setDraft(createProfileDraft(confirmedUser));
       setProfileErrors({});
       try {
@@ -184,7 +228,7 @@ export default function ProfileScreen() {
   };
   const toggleCycleTracking = (enabled: boolean) => {
     if (enabled) {
-      setDraft((value) => restoreCycleLengths(value, currentUser));
+      setDraft((value) => restoreCycleLengths(value, displayUser));
       setProfileErrors((value) => ({
         ...value,
         trackCycle: undefined,
@@ -198,26 +242,80 @@ export default function ProfileScreen() {
   const submitProfile = () => {
     const result = validateProfileDraft(draft, currentCivilDate());
     setProfileErrors(result.errors);
-    if (result.input) profileMutation.mutate(result.input);
+    if (!result.input) return;
+    if (panel === 'cycle') {
+      const { trackCycle, avgCycleLen, avgPeriodLen } = result.input;
+      profileMutation.mutate({ trackCycle, avgCycleLen, avgPeriodLen });
+    } else {
+      const { name, birthDate, goals } = result.input;
+      profileMutation.mutate({ name, birthDate, goals });
+    }
   };
+  const open = (next: 'details' | 'cycle') => {
+    if (profileMutation.isPending) return;
+    setDraft(createProfileDraft(displayUser));
+    setProfileErrors({});
+    profileMutation.reset();
+    setPanel(next);
+  };
+  const feedback = <>
+    {profileMutation.error ? <Text accessibilityRole="alert" style={textStyles.error}>{profileMutation.error.message}</Text> : null}
+    {profileMutation.isSuccess ? <Text accessibilityLiveRegion="polite" style={styles.success}>Perfil guardado.</Text> : null}
+  </>;
 
   return (
     <Screen>
-      <ScreenHeader
-        eyebrow="TU CUENTA"
-        subtitle="Datos personales, ciclo y readiness en un solo lugar."
-        title="Perfil"
-      />
-
-      <Card style={styles.card}>
-        <View style={styles.cardHeader}>
-          <Avatar name={draft.name || user?.email || 'EVRY'} size={46} />
-          <View style={styles.cardHeaderCopy}>
-            <Text style={styles.cardTitle}>Datos personales</Text>
-            <Text style={styles.email}>{user?.email}</Text>
-          </View>
+      <View style={styles.top}>
+        <Text accessibilityRole="header" style={styles.pageTitle}>Perfil</Text>
+        <Pressable accessibilityLabel="Ajustes de perfil" accessibilityRole="button" onPress={() => open('details')} style={styles.gear}>
+          <AppIcon color={theme.colors.text} name="settings" size={23} />
+        </Pressable>
+      </View>
+      <View style={styles.identity}>
+        <Avatar name={displayUser.name || 'EVRY'} size={64} />
+        <View style={styles.identityCopy}>
+          <Text style={styles.handle}>{alias.data ? `@${alias.data}` : 'Tu perfil EVRY'}</Text>
+          <Text accessibilityRole="header" style={styles.fullName}>{displayUser.name}</Text>
         </View>
+      </View>
+      <View style={styles.stats}>
+        <View style={styles.statCount}>
+          <Text style={styles.statLabel}>Entrenos</Text>
+          <Text style={styles.statNumber}>{total.data ?? (total.isPending && !offline ? '…' : '—')}</Text>
+        </View>
+        <View style={styles.statGoal}>
+          <Text style={styles.statLabel}>{shownGoals.length > 1 ? 'Objetivos' : 'Objetivo'}</Text>
+          <Text style={styles.statValue}>{shownGoals.join(' · ') || 'Sin definir'}</Text>
+        </View>
+      </View>
+      {total.data === undefined && (offline || total.isError) ? <Text style={textStyles.muted}>
+        {offline ? 'El total se actualiza al reconectar.' : 'No se pudo consultar el total.'}
+      </Text> : null}
 
+      <Text accessibilityRole="header" style={styles.sectionTitle}>Bienestar</Text>
+      <View style={styles.menu}>
+        <ProfileAction icon="calendar_month" color={theme.colors.cycle} label="Seguimiento de ciclo"
+          hint={displayUser.trackCycle ? 'Activado' : 'Desactivado · opcional'} onPress={() => open('cycle')} />
+        <ProfileAction icon="monitor_heart" color={theme.colors.success} label="Cómo te sientes hoy"
+          hint="Sueño, estrés, dolor muscular y motivación" expanded={readinessOpen} onPress={() => {
+            setReadinessVisited(true);
+            setReadinessOpen(!readinessOpen);
+          }} />
+      </View>
+      {readinessVisited ? <View style={!readinessOpen && styles.hidden} accessibilityElementsHidden={!readinessOpen}
+        importantForAccessibility={readinessOpen ? 'auto' : 'no-hide-descendants'}><DailyReadiness session={session} /></View> : null}
+
+      <View style={styles.menu}>
+        <ProfileAction icon="medication" label="Suplementos" onPress={() => router.push('/supplements')} />
+      </View>
+
+      <BottomSheet visible={panel !== null} title={panel === 'cycle' ? 'Seguimiento de ciclo'
+        : panel === 'preferences' ? 'Preferencias de entrenamiento' : panel === 'alias' ? 'Nombre de usuario' : 'Ajustes de perfil'}
+        onClose={() => { if (!profileMutation.isPending && !aliasMutation.isPending) setPanel(null); }}>
+        {panel === 'details' ? <>
+          <Text style={styles.email}>{displayUser.email}</Text>
+          <ProfileAction icon="alternate_email" label="Nombre de usuario" hint={alias.data ? `@${alias.data}` : 'Añadir un @usuario'}
+            onPress={() => { setAliasDraft(alias.data ?? ''); aliasMutation.reset(); setPanel('alias'); }} />
         <Field label="Nombre">
           <TextInput
             accessibilityLabel="Nombre"
@@ -248,27 +346,15 @@ export default function ProfileScreen() {
         <Text style={textStyles.muted}>Formato: YYYY-MM-DD</Text>
         {profileErrors.birthDate ? <Text accessibilityRole="alert" style={textStyles.error}>{profileErrors.birthDate}</Text> : null}
 
-        <Text style={styles.label}>Sexo biológico</Text>
-        <View style={styles.options}>
-          {sexOptions.map((option) => {
-            const selected = draft.biologicalSex === option.value;
-            return (
-              <Pressable
-                accessibilityLabel={`Sexo biológico: ${option.label}`}
-                accessibilityRole="button"
-                accessibilityState={{ selected }}
-                key={option.value}
-                onPress={() => updateDraft({ biologicalSex: option.value })}
-                style={[styles.option, selected && styles.optionSelected]}
-              >
-                {selected ? <AppIcon color={theme.colors.onPrimary} name="check" size={14} /> : null}
-                <Text style={selected ? styles.optionTextSelected : styles.optionText}>{option.label}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
-        {profileErrors.biologicalSex ? <Text accessibilityRole="alert" style={textStyles.error}>{profileErrors.biologicalSex}</Text> : null}
 
+          <View style={styles.readOnly}>
+            <AppIcon color={theme.colors.textDim} name="lock" size={19} />
+            <View style={styles.identityCopy}>
+              <Text style={styles.label}>Sexo biológico · solo lectura</Text>
+              <Text style={styles.statValue}>{sexOptions.find((option) => option.value === displayUser.biologicalSex)?.label}</Text>
+              <Text style={textStyles.muted}>Se conserva lo registrado en la cuenta.</Text>
+            </View>
+          </View>
         <Text style={styles.label}>Objetivos</Text>
         <View style={styles.options}>
           {goalOptions.map((option) => {
@@ -290,12 +376,30 @@ export default function ProfileScreen() {
         </View>
         {profileErrors.goals ? <Text accessibilityRole="alert" style={textStyles.error}>{profileErrors.goals}</Text> : null}
 
+
+          {feedback}
+          <PrimaryButton disabled={profileMutation.isPending} onPress={submitProfile}>{profileMutation.isPending ? 'Guardando…' : 'Guardar perfil'}</PrimaryButton>
+          <ProfileAction icon="tune" label="Preferencias de entrenamiento" hint="Unidades, descansos y descargas" onPress={() => setPanel('preferences')} />
+          <PrimaryButton icon={<AppIcon color={theme.colors.error} name="logout" size={19} />} onPress={() => void logout()} variant="danger">Cerrar sesión</PrimaryButton>
+        </> : null}
+        {panel === 'alias' ? <>
+          <Field label="@usuario">
+            <TextInput accessibilityLabel="Nombre de usuario" autoCapitalize="none" autoCorrect={false} maxLength={25}
+              onChangeText={setAliasDraft} placeholder="mi.usuario" placeholderTextColor={theme.colors.textDim} style={styles.input} value={aliasDraft} />
+          </Field>
+          <Text style={textStyles.muted}>Solo se guarda en este dispositivo. No se usa para iniciar sesión.</Text>
+          {aliasMutation.error ? <Text accessibilityRole="alert" style={textStyles.error}>{aliasMutation.error.message}</Text> : null}
+          <PrimaryButton disabled={aliasMutation.isPending} onPress={() => aliasMutation.mutate(aliasDraft)}>
+            {aliasMutation.isPending ? 'Guardando…' : 'Guardar @usuario'}
+          </PrimaryButton>
+        </> : null}
+        {panel === 'cycle' ? <>
         <View style={styles.switchRow}>
           <View style={styles.switchIcon}>
             <AppIcon color={theme.colors.cycle} name="calendar_month" size={18} />
           </View>
           <View style={styles.switchCopy}>
-            <Text style={styles.switchTitle}>Seguimiento de ciclo</Text>
+            <Text style={styles.switchTitle}>Activar seguimiento</Text>
             <Text style={textStyles.muted}>Opcional para cualquier persona.</Text>
           </View>
           <Switch
@@ -348,36 +452,43 @@ export default function ProfileScreen() {
           </>
         )}
 
-        {profileMutation.error ? <Text accessibilityRole="alert" style={textStyles.error}>{profileMutation.error.message}</Text> : null}
-        {profileMutation.isSuccess ? <Text accessibilityLiveRegion="polite" style={styles.success}>Perfil guardado.</Text> : null}
-        <PrimaryButton disabled={profileMutation.isPending} onPress={submitProfile}>
-          {profileMutation.isPending ? 'Guardando…' : 'Guardar perfil'}
-        </PrimaryButton>
-      </Card>
 
-      <SectionHeader detail="Contexto diario para sugerencias conservadoras." title="Bienestar" />
-
-      <DailyReadiness session={session} />
-
+          {feedback}
+          <PrimaryButton disabled={profileMutation.isPending} onPress={submitProfile}>{profileMutation.isPending ? 'Guardando…' : 'Guardar ciclo'}</PrimaryButton>
+          {displayUser.trackCycle ? <PrimaryButton variant="secondary" onPress={() => { setPanel(null); router.navigate({ pathname: '/progress', params: { section: 'calendar', request: String(Date.now()) } }); }}>Abrir calendario del ciclo</PrimaryButton> : null}
+        </> : null}
+        {panel === 'preferences' ? <>
+          <PrimaryButton variant="ghost" onPress={() => setPanel('details')}>Volver a ajustes</PrimaryButton>
       <RestPreferencesCard key={JSON.stringify([session.serverUrl, session.userId, session.version])} session={session} />
+      <Card>
+        <Text style={textStyles.heading}>Unidad de peso</Text>
+        <Text style={textStyles.muted}>Predeterminada para ejercicios sin unidad propia.</Text>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          {(['kg', 'lb'] as const).map((unit) => <PrimaryButton key={unit} accessibilityLabel={`Unidad general: ${unit}`}
+            variant={units.general === unit ? 'primary' : 'secondary'} onPress={() => units.setGeneral(unit)}>{unit.toUpperCase()}</PrimaryButton>)}
+        </View>
+      </Card>
+      <OfflineCatalogCard key={JSON.stringify([session.serverUrl, session.userId, session.version])} session={session} />
 
-      <SectionHeader detail="Registro local y recordatorios opcionales." title="Bienestar diario" />
-      <ListRow
-        accessibilityLabel="Abrir suplementos"
-        leading={<View style={styles.supplementIcon}>
-          <AppIcon color={theme.colors.success} name="medication" size={20} />
-        </View>}
-        onPress={() => router.push('/supplements')}
-        subtitle="EVRY no sugiere dosis ni sustituye consejo médico."
-        title="Suplementos"
-        trailing={<AppIcon color={theme.colors.textDim} name="chevron_right" size={20} />}
-      />
 
-      <PrimaryButton icon={<AppIcon color={theme.colors.error} name="logout" size={19} />} onPress={() => void logout()} variant="danger">
-        Cerrar sesión
-      </PrimaryButton>
+        </> : null}
+      </BottomSheet>
     </Screen>
   );
+}
+
+function ProfileAction({ icon, color = theme.colors.primary, label, hint, expanded, onPress }: {
+  icon: Parameters<typeof AppIcon>[0]['name']; color?: string; label: string; hint?: string; expanded?: boolean; onPress: () => void;
+}) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityHint={hint}
+    accessibilityState={expanded === undefined ? undefined : { expanded }} onPress={onPress} style={styles.action}>
+    <AppIcon color={color} name={icon} size={22} />
+    <View style={styles.identityCopy}>
+      <Text style={styles.actionLabel}>{label}</Text>
+      {hint ? <Text style={textStyles.muted}>{hint}</Text> : null}
+    </View>
+    <AppIcon color={theme.colors.textDim} name={expanded === undefined ? 'chevron_right' : expanded ? 'expand_less' : 'expand_more'} size={20} />
+  </Pressable>;
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -556,9 +667,25 @@ function MetricStepper(props: {
 }
 
 const styles = StyleSheet.create({
-  card: { gap: theme.spacing.sm },
-  cardHeader: { alignItems: 'center', flexDirection: 'row', gap: theme.spacing.gutter },
-  cardHeaderCopy: { flex: 1, gap: 1 },
+  top: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', gap: 12 },
+  pageTitle: { color: theme.colors.text, fontSize: 26, fontWeight: '800', letterSpacing: -0.7 },
+  gear: { alignItems: 'center', backgroundColor: theme.colors.surfaceHigh, borderRadius: theme.radii.full, justifyContent: 'center', minHeight: 48, width: 48 },
+  identity: { alignItems: 'center', flexDirection: 'row', gap: 16, paddingVertical: 6 },
+  identityCopy: { flex: 1, minWidth: 0, gap: 3 },
+  handle: { color: theme.colors.textMuted, fontSize: 13, fontWeight: '600' },
+  fullName: { color: theme.colors.text, fontSize: 26, fontWeight: '800', letterSpacing: -0.6, flexShrink: 1 },
+  stats: { flexDirection: 'row', paddingBottom: 14, borderBottomColor: theme.colors.border, borderBottomWidth: StyleSheet.hairlineWidth },
+  statCount: { minWidth: 90, paddingRight: 12, gap: 3 },
+  statGoal: { flex: 1, borderLeftColor: theme.colors.border, borderLeftWidth: StyleSheet.hairlineWidth, paddingLeft: 18, gap: 6 },
+  statLabel: { color: theme.colors.textMuted, fontSize: 13 },
+  statNumber: { color: theme.colors.text, fontSize: 26, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  statValue: { color: theme.colors.text, fontSize: 16, fontWeight: '700' },
+  sectionTitle: { color: theme.colors.text, fontSize: 18, fontWeight: '800' },
+  menu: { backgroundColor: theme.colors.surface, borderRadius: theme.radii.lg, paddingHorizontal: 12 },
+  action: { alignItems: 'center', flexDirection: 'row', gap: 12, minHeight: 56, paddingVertical: 8 },
+  actionLabel: { color: theme.colors.text, fontSize: 16, fontWeight: '700' },
+  hidden: { display: 'none' },
+  readOnly: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6 },
   cardTitle: { color: theme.colors.text, fontSize: 18, fontWeight: '800', letterSpacing: -0.3 },
   email: { color: theme.colors.textMuted, fontSize: 12 },
   field: { gap: 6 },
@@ -600,14 +727,6 @@ const styles = StyleSheet.create({
   switchIcon: {
     alignItems: 'center',
     backgroundColor: theme.colors.cycleSoft,
-    borderRadius: theme.radii.full,
-    height: 34,
-    justifyContent: 'center',
-    width: 34,
-  },
-  supplementIcon: {
-    alignItems: 'center',
-    backgroundColor: theme.colors.successSoft,
     borderRadius: theme.radii.full,
     height: 34,
     justifyContent: 'center',

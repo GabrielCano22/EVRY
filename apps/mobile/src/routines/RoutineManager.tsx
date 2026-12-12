@@ -1,10 +1,10 @@
 import * as Haptics from 'expo-haptics';
 import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { StyleSheet, Text, TextInput, View } from 'react-native';
 import type { MobileSession } from '../api/client';
 import type { Exercise } from '../catalog/catalog';
-import { ExercisePreview } from '../catalog/ExercisePreview';
+import { DeferredExercisePreview } from '../catalog/DeferredExercisePreview';
 import { AppIcon } from '../ui/icon';
 import { PrimaryButton, textStyles } from '../ui/components';
 import { theme } from '../ui/theme';
@@ -31,6 +31,7 @@ export interface RoutineManagerProps {
   onSearchChange: (value: string) => void;
   onChangePage: (page: number) => void;
   onRetryCatalog: () => void;
+  onCatalogEditorChange?: (open: boolean) => void;
 }
 
 const emptyDraft = (): RoutineDraft => ({ id: null, name: '', dayOfWeek: '', notes: '', exercises: [] });
@@ -92,10 +93,14 @@ function routineInput(draft: RoutineDraft): { body: CreateRoutineInput; error: s
   return { body: { name, ...(dayOfWeek === undefined ? {} : { dayOfWeek }), ...(draft.notes.trim() ? { notes: draft.notes } : {}), exercises }, error: null };
 }
 
-export function RoutineManager({ session, routines, routinesStale, exercises, onStartRoutine, catalogSearch, catalogPage, catalogHasMore, catalogLoading, catalogError, catalogNotice, catalogSource, catalogSuccess, onSearchChange, onChangePage, onRetryCatalog }: RoutineManagerProps) {
+export function RoutineManager({ session, routines, routinesStale, exercises, onStartRoutine, catalogSearch, catalogPage, catalogHasMore, catalogLoading, catalogError, catalogNotice, catalogSource, catalogSuccess, onSearchChange, onChangePage, onRetryCatalog, onCatalogEditorChange }: RoutineManagerProps) {
   const queryClient = useQueryClient();
   const [draft, setDraft] = useState<RoutineDraft | null>(null);
-  const [preview, setPreview] = useState<Exercise | null>(null);
+  const editorOpen = draft !== null;
+  useEffect(() => {
+    onCatalogEditorChange?.(editorOpen);
+    return () => { if (editorOpen) onCatalogEditorChange?.(false); };
+  }, [editorOpen, onCatalogEditorChange]);
   const [deleteCandidate, setDeleteCandidate] = useState<Routine | null>(null);
   const [settledDeleteIds, setSettledDeleteIds] = useState<Set<string>>(() => new Set());
   const [pending, setPending] = useState(false);
@@ -159,18 +164,25 @@ export function RoutineManager({ session, routines, routinesStale, exercises, on
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'No se pudo eliminar la rutina. Reintenta.'); }
     finally { setPending(false); }
   };
+  // The shared routine contract numbers Monday as 0 and Sunday as 6.
+  const today = (new Date().getDay() + 6) % 7;
+  const orderedRoutines = [
+    ...routines.filter((routine) => routine.dayOfWeek === today),
+    ...routines.filter((routine) => routine.dayOfWeek !== today),
+  ];
   return <View style={styles.container}>
-    <Text style={textStyles.heading}>Rutinas</Text>
+    <Text accessibilityRole="header" style={textStyles.heading}>Mis rutinas</Text>
     {routinesStale ? <Text accessibilityRole="alert" style={textStyles.error}>Conéctate para administrar rutinas. La copia local puede estar desactualizada.</Text> : null}
     {error ? <Text accessibilityRole="alert" style={textStyles.error}>{error}</Text> : null}
     {success ? <Text accessibilityLiveRegion="polite" style={styles.success}>{success}</Text> : null}
-    {!draft ? <PrimaryButton disabled={mutationsDisabled} icon={<AppIcon color={theme.colors.onPrimary} name="add" size={19} />} onPress={() => { setError(null); setSuccess(null); setDraft(emptyDraft()); }}>Crear rutina</PrimaryButton> : null}
-    {routines.map((routine) => <View key={routine.id} style={styles.card}>
+    {!draft ? <PrimaryButton variant="secondary" disabled={mutationsDisabled} icon={<AppIcon color={theme.colors.primary} name="add" size={19} />} onPress={() => { setError(null); setSuccess(null); setDraft(emptyDraft()); }}>Crear rutina</PrimaryButton> : null}
+    {orderedRoutines.map((routine) => <View key={routine.id} style={styles.card}>
       <View style={styles.cardHeader}>
         <View style={styles.cardIcon}>
           <AppIcon color={theme.colors.primary} name="playlist_play" size={20} />
         </View>
         <View style={styles.cardCopy}>
+          {routine.dayOfWeek === today ? <Text style={styles.todayLabel}>Para hoy</Text> : null}
           <Text style={styles.cardTitle}>{routine.name}</Text>
           <Text style={textStyles.muted}>{routine.exercises.length} ejercicios · disponible sin conexión</Text>
         </View>
@@ -189,14 +201,15 @@ export function RoutineManager({ session, routines, routinesStale, exercises, on
         <PrimaryButton compact disabled={mutationsDisabled} accessibilityLabel="Confirmar eliminación" onPress={() => void confirmDelete()} variant="danger">Eliminar definitivamente</PrimaryButton>
       </View>
     </View> : null}
-    {draft ? <RoutineEditor session={session} draft={draft} exercises={exercises} pending={pending} disabled={mutationsDisabled} preview={preview} catalogSearch={catalogSearch} catalogPage={catalogPage} catalogHasMore={catalogHasMore} catalogLoading={catalogLoading} catalogError={catalogError} catalogNotice={catalogNotice} catalogSource={catalogSource} catalogSuccess={catalogSuccess} onSearchChange={(value) => { setPreview(null); onSearchChange(value); }} onChangePage={(page) => { setPreview(null); onChangePage(page); }} onRetryCatalog={onRetryCatalog} onChange={updateDraft} onUpdateExercise={updateExercise} onUpdateTargetSets={updateTargetSets} onSetPlan={setPlan} onMove={moveExercise} onRemove={(index) => updateDraft({ exercises: draft.exercises.filter((_, itemIndex) => itemIndex !== index) })} onPreview={setPreview} onAdd={addExercise} onCancel={() => { setDraft(null); setError(null); }} onSave={() => void save()} /> : null}
+    {draft ? <RoutineEditor session={session} draft={draft} exercises={exercises} pending={pending} disabled={mutationsDisabled} catalogSearch={catalogSearch} catalogPage={catalogPage} catalogHasMore={catalogHasMore} catalogLoading={catalogLoading} catalogError={catalogError} catalogNotice={catalogNotice} catalogSource={catalogSource} catalogSuccess={catalogSuccess} onSearchChange={onSearchChange} onChangePage={onChangePage} onRetryCatalog={onRetryCatalog} onChange={updateDraft} onUpdateExercise={updateExercise} onUpdateTargetSets={updateTargetSets} onSetPlan={setPlan} onMove={moveExercise} onRemove={(index) => updateDraft({ exercises: draft.exercises.filter((_, itemIndex) => itemIndex !== index) })} onAdd={addExercise} onCancel={() => { setDraft(null); setError(null); }} onSave={() => void save()} /> : null}
   </View>;
 }
 
-function RoutineEditor({ session, draft, exercises, pending, disabled, preview, catalogSearch, catalogPage, catalogHasMore, catalogLoading, catalogError, catalogNotice, catalogSource, catalogSuccess, onSearchChange, onChangePage, onRetryCatalog, onChange, onUpdateExercise, onUpdateTargetSets, onSetPlan, onMove, onRemove, onPreview, onAdd, onCancel, onSave }: {
+function RoutineEditor({ session, draft, exercises, pending, disabled, catalogSearch, catalogPage, catalogHasMore, catalogLoading, catalogError, catalogNotice, catalogSource, catalogSuccess, onSearchChange, onChangePage, onRetryCatalog, onChange, onUpdateExercise, onUpdateTargetSets, onSetPlan, onMove, onRemove, onAdd, onCancel, onSave }: {
   session: MobileSession;
-  draft: RoutineDraft; exercises: Exercise[]; pending: boolean; disabled: boolean; preview: Exercise | null; catalogSearch: string; catalogPage: number; catalogHasMore: boolean; catalogLoading: boolean; catalogError: Error | null; catalogNotice: string | null; catalogSource: 'server' | 'cache' | null; catalogSuccess: boolean; onSearchChange: (value: string) => void; onChangePage: (page: number) => void; onRetryCatalog: () => void; onChange: (next: Partial<RoutineDraft>) => void; onUpdateExercise: (index: number, next: Partial<DraftExercise>) => void; onUpdateTargetSets: (index: number, targetSets: string) => void; onSetPlan: (index: number, enabled: boolean) => void; onMove: (index: number, direction: -1 | 1) => void; onRemove: (index: number) => void; onPreview: (exercise: Exercise) => void; onAdd: (exercise: Exercise) => void; onCancel: () => void; onSave: () => void;
+  draft: RoutineDraft; exercises: Exercise[]; pending: boolean; disabled: boolean; catalogSearch: string; catalogPage: number; catalogHasMore: boolean; catalogLoading: boolean; catalogError: Error | null; catalogNotice: string | null; catalogSource: 'server' | 'cache' | null; catalogSuccess: boolean; onSearchChange: (value: string) => void; onChangePage: (page: number) => void; onRetryCatalog: () => void; onChange: (next: Partial<RoutineDraft>) => void; onUpdateExercise: (index: number, next: Partial<DraftExercise>) => void; onUpdateTargetSets: (index: number, targetSets: string) => void; onSetPlan: (index: number, enabled: boolean) => void; onMove: (index: number, direction: -1 | 1) => void; onRemove: (index: number) => void; onAdd: (exercise: Exercise) => void; onCancel: () => void; onSave: () => void;
 }) {
+  const [previewId, setPreviewId] = useState<string | null>(null);
   return <View style={styles.editor}>
     <Text style={styles.editorTitle}>{draft.id ? 'Editar rutina' : 'Nueva rutina'}</Text>
     <Text style={styles.sectionLabel}>DATOS</Text>
@@ -207,22 +220,27 @@ function RoutineEditor({ session, draft, exercises, pending, disabled, preview, 
     <Text style={styles.sectionLabel}>CATÁLOGO</Text>
     <View style={styles.searchRow}>
       <AppIcon color={theme.colors.textDim} name="search" size={18} />
-      <TextInput accessibilityLabel="Buscar ejercicio para rutina" autoCapitalize="none" maxLength={80} onChangeText={onSearchChange} placeholder="Buscar ejercicio" placeholderTextColor={theme.colors.textDim} style={styles.searchInput} value={catalogSearch} />
+      <TextInput accessibilityLabel="Buscar ejercicio para rutina" autoCapitalize="none" maxLength={80} onChangeText={(value) => { setPreviewId(null); onSearchChange(value); }} placeholder="Buscar ejercicio" placeholderTextColor={theme.colors.textDim} style={styles.searchInput} value={catalogSearch} />
     </View>
     {catalogLoading ? <Text style={textStyles.muted}>Cargando catálogo…</Text> : null}
     {catalogError ? <View style={styles.message}><Text accessibilityRole="alert" style={textStyles.error}>{catalogError.message}</Text><PrimaryButton compact disabled={catalogLoading} accessibilityLabel="Reintentar catálogo" onPress={onRetryCatalog} variant="secondary">Reintentar catálogo</PrimaryButton></View> : null}
     {catalogNotice ? <Text style={textStyles.muted}>{catalogNotice}</Text> : null}
     {catalogSuccess && exercises.length === 0 ? <Text style={textStyles.muted}>{catalogSource === 'cache' ? 'No hay coincidencias en la copia local.' : 'No hay ejercicios que coincidan con la búsqueda.'}</Text> : null}
-    {catalogSuccess && !catalogError ? <View style={styles.catalogList}>{exercises.map((exercise) => <View key={exercise.id} style={styles.catalogRow}>
-      <Text numberOfLines={1} style={styles.catalogName}>{exercise.name}</Text>
-      <PrimaryButton compact disabled={disabled} accessibilityLabel={`Ver ${exercise.name}`} onPress={() => onPreview(exercise)} variant="ghost">Ver</PrimaryButton>
-      <PrimaryButton compact disabled={disabled} accessibilityLabel={`Agregar ${exercise.name}`} onPress={() => onAdd(exercise)} variant="secondary">Agregar</PrimaryButton>
-    </View>)}</View> : null}
-    {preview ? <ExercisePreview key={preview.id} exercise={preview} session={session} /> : null}
+    {catalogSuccess && !catalogError ? <View style={styles.catalogList}>{exercises.map((exercise) => {
+      const expanded = previewId === exercise.id;
+      return <View key={exercise.id} style={styles.catalogResult} testID={`routine-catalog-${exercise.id}`}>
+        <View style={styles.catalogRow}>
+          <Text numberOfLines={1} style={styles.catalogName}>{exercise.name}</Text>
+          <PrimaryButton compact disabled={disabled} accessibilityLabel={`${expanded ? 'Ocultar' : 'Ver'} ${exercise.name}`} accessibilityState={{ disabled, expanded }} onPress={() => setPreviewId((current) => current === exercise.id ? null : exercise.id)} variant="ghost">{expanded ? 'Ocultar' : 'Ver'}</PrimaryButton>
+          <PrimaryButton compact disabled={disabled} accessibilityLabel={`Agregar ${exercise.name}`} onPress={() => onAdd(exercise)} variant="secondary">Agregar</PrimaryButton>
+        </View>
+        {expanded ? <DeferredExercisePreview exercise={exercise} session={session} /> : null}
+      </View>;
+    })}</View> : null}
     <View style={styles.row}>
-      <PrimaryButton compact disabled={disabled || catalogLoading || catalogPage === 1} accessibilityLabel="Página anterior del catálogo" onPress={() => onChangePage(catalogPage - 1)} variant="secondary">Anterior</PrimaryButton>
+      <PrimaryButton compact disabled={disabled || catalogLoading || catalogPage === 1} accessibilityLabel="Página anterior del catálogo" onPress={() => { setPreviewId(null); onChangePage(catalogPage - 1); }} variant="secondary">Anterior</PrimaryButton>
       <Text style={styles.page}>Página {catalogPage}</Text>
-      <PrimaryButton compact disabled={disabled || catalogLoading || !catalogHasMore} accessibilityLabel="Página siguiente del catálogo" onPress={() => onChangePage(catalogPage + 1)} variant="secondary">Siguiente</PrimaryButton>
+      <PrimaryButton compact disabled={disabled || catalogLoading || !catalogHasMore} accessibilityLabel="Página siguiente del catálogo" onPress={() => { setPreviewId(null); onChangePage(catalogPage + 1); }} variant="secondary">Siguiente</PrimaryButton>
     </View>
 
     <Text style={styles.sectionLabel}>EJERCICIOS DE LA RUTINA</Text>
@@ -261,6 +279,7 @@ function RoutineEditor({ session, draft, exercises, pending, disabled, preview, 
 }
 
 const styles = StyleSheet.create({
+  todayLabel: { color: theme.colors.primary, fontSize: 12, fontWeight: '800' },
   exerciseMedia: { borderRadius: theme.radii.lg, height: 220, width: '100%' },
   container: { gap: theme.spacing.md },
   card: {
@@ -284,6 +303,7 @@ const styles = StyleSheet.create({
   cardTitle: { color: theme.colors.text, fontSize: 17, fontWeight: '700', letterSpacing: -0.2 },
   exerciseList: { color: theme.colors.textMuted, fontSize: 12, lineHeight: 17 },
   catalogList: { gap: 6 },
+  catalogResult: { gap: 6 },
   catalogRow: { alignItems: 'center', flexDirection: 'row', gap: 6 },
   catalogName: { color: theme.colors.text, flex: 1, fontSize: 14 },
   confirmation: {

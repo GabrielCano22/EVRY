@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useMutation, useQueries, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { components } from '@evry/api-client';
 import * as Haptics from 'expo-haptics';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -10,6 +10,8 @@ import { Card, EmptyState, PrimaryButton, SectionHeader, textStyles } from '../u
 import { theme } from '../ui/theme';
 import { CYCLE_FLOW_LABELS, CycleEntryForm, type CycleEntry, type CycleInput } from '../cycle/CycleEntryForm';
 import { removeEntry, saveEntry } from '../cycle/cycle-api';
+import { loadLocalCompletedWorkout } from '../db/database';
+import { distanceText, formatCardioDuration } from '../training/measurement-units';
 import { formatDuration } from '../training/format-rest';
 
 type ActivitySession = components['schemas']['ProgressActivitySession'];
@@ -139,6 +141,8 @@ export function DaySheet({
               </Pressable>
 
               {open ? <WorkoutDetail
+                session={session}
+                workoutId={item.id}
                 failed={query?.isError ?? false}
                 loading={query?.isFetching ?? false}
                 workout={workout}
@@ -248,15 +252,24 @@ export function DaySheet({
   );
 }
 
-function WorkoutDetail({ workout, loading, failed }: { workout: Workout | undefined; loading: boolean; failed: boolean }) {
+function WorkoutDetail({ session, workoutId, workout, loading, failed }: {
+  session: MobileSession; workoutId: string; workout: Workout | undefined; loading: boolean; failed: boolean;
+}) {
+  const local = useQuery({
+    queryKey: ['local-workout-metrics', session.serverUrl, session.userId, session.version, workoutId],
+    networkMode: 'always',
+    retry: false,
+    queryFn: () => loadLocalCompletedWorkout(session, workoutId),
+  }).data;
+  const distances = new Map(local?.sets.filter((set) => set.distanceM != null).map((set) => [set.clientId, set.distanceM!]));
   if (loading && !workout) return <Text style={textStyles.muted}>Cargando detalle…</Text>;
   if (!workout) return <Text style={textStyles.muted}>
     {failed ? 'Sin conexión: no se pudo cargar el detalle de la sesión.' : 'Detalle no disponible.'}
   </Text>;
-  const groups = new Map<string, { name: string; sets: Workout['sets'] }>();
+  const groups = new Map<string, { id: string; name: string; sets: Workout['sets'] }>();
   for (const set of workout.sets) {
     if (set.completedAt === null || set.setType === 'WARMUP') continue;
-    const group = groups.get(set.exerciseId) ?? { name: set.exercise.name, sets: [] };
+    const group = groups.get(set.exerciseId) ?? { id: set.exerciseId, name: set.exercise.name, sets: [] };
     group.sets.push(set);
     groups.set(set.exerciseId, group);
   }
@@ -270,11 +283,15 @@ function WorkoutDetail({ workout, loading, failed }: { workout: Workout | undefi
             <Text style={styles.detailName}>{group.name}</Text>
             <Text style={styles.detailCount}>{group.sets.length} {group.sets.length === 1 ? 'serie' : 'series'}</Text>
           </View>
+          {local?.exerciseBodyWeightsKg?.[group.id] != null ? <Text style={styles.detailSet}>
+            Peso corporal: {local.exerciseBodyWeightsKg[group.id]!.toLocaleString('es-CO', { maximumFractionDigits: 2 })} kg
+          </Text> : null}
           {group.sets.map((set) => (
             <Text key={set.id} style={styles.detailSet}>
               {set.weightKg !== null && set.reps !== null
                 ? `${set.weightKg} kg × ${set.reps}`
-                : set.durationS !== null ? `${set.durationS} s` : 'Serie sin datos'}
+                : set.durationS !== null ? formatCardioDuration(set.durationS) : 'Serie sin datos'}
+              {set.clientId && distances.has(set.clientId) ? ` · ${distanceText(distances.get(set.clientId)!)}` : ''}
               {set.rpe !== null ? ` · RPE ${set.rpe}` : ''}
             </Text>
           ))}

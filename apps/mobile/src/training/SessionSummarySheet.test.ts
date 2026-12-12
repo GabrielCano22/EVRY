@@ -97,3 +97,18 @@ it('uses the best set weight even when its reps are lower', () => {
   const summary = buildSessionSummary(workout, info, insights, now);
   expect(summary.exercises[0].bestReps).toBe(3);
 });
+
+it('excludes a legacy cardio tick at zero but keeps unloaded bodyweight reps and cardio without distance', () => {
+  const base = workout.sets[1]!;
+  const rows: LocalWorkout['sets'] = [
+    { ...base, clientId: 'old-cardio', exerciseId: 'run', durationS: 0, reps: 9, weightKg: null, distanceM: 500 },
+    { ...base, clientId: 'valid-cardio', exerciseId: 'run', durationS: 1, reps: null, weightKg: null },
+    { ...base, clientId: 'bodyweight', exerciseId: 'pullup', durationS: null, reps: 5, weightKg: 0 },
+  ];
+  const details = new Map([['run', { name: 'Correr', category: 'CARDIO' }], ['pullup', { name: 'Dominadas' }]]);
+  expect(buildSessionSummary({ ...workout, sets: rows }, details, {}, now)).toMatchObject({
+    completedSets: 2,
+    volumeKg: 0,
+    exercises: [{ id: 'run', durationS: 1 }, { id: 'pullup' }],
+  });
+});
