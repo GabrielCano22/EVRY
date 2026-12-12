@@ -5,6 +5,8 @@ import ProfileScreen from '../../app/(tabs)/profile';
 
 jest.setTimeout(15_000);
 
+const mockNavigate = jest.fn();
+jest.mock('expo-router', () => ({ router: { navigate: (...args: unknown[]) => mockNavigate(...args), push: (...args: unknown[]) => mockNavigate(...args) } }));
 const mockPatch = jest.fn();
 const mockGet = jest.fn();
 const mockPost = jest.fn();
@@ -342,4 +344,16 @@ it('stores an editable @username on this device without using the email or PATCH
   await fireEvent.press(screen.getByRole('button', { name: 'Cerrar' }));
   expect(await screen.findByText('@ada.atleta')).toBeTruthy();
   expect(mockPatch).not.toHaveBeenCalled();
+});
+
+it('opens the real progress calendar from cycle settings', async () => {
+  mockSessionState.user.trackCycle = true;
+  try {
+    await show('cycle');
+    await fireEvent.press(screen.getByRole('button', { name: 'Abrir calendario del ciclo' }));
+    expect(mockNavigate).toHaveBeenCalledWith({
+      pathname: '/progress',
+      params: { section: 'calendar', request: expect.any(String) },
+    });
+  } finally { mockSessionState.user.trackCycle = false; }
 });

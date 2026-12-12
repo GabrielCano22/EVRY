@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useLocalSearchParams } from 'expo-router';
 import { useSessionStore } from '@/src/auth/session-store';
 import { useQuery } from '@tanstack/react-query';
 import type { components } from '@evry/api-client';
@@ -44,7 +45,12 @@ export default function ProgressScreen() {
   const session = useSessionStore((state) => state.session)!;
   const sex = useSessionStore((state) => state.user?.biologicalSex);
   const trackCycle = useSessionStore((state) => state.user?.trackCycle ?? false);
-  const [section, setSection] = useState<Section>('summary');
+  const { section: requestedSection, request } = useLocalSearchParams<{ section?: string; request?: string }>();
+  const [section, setSection] = useState<Section>(requestedSection === 'calendar' ? 'calendar' : 'summary');
+  // A second request should reopen the calendar even when this tab stayed mounted.
+  useEffect(() => {
+    if (requestedSection === 'calendar') setSection('calendar');
+  }, [requestedSection, request]);
   const [period, setPeriod] = useState<Period>('30d');
   const query = useQuery({ enabled: section !== 'measures', queryKey: ['progress', period], queryFn: ({ signal }) => loadOverview(session, period, signal) });
   const overview = query.data;

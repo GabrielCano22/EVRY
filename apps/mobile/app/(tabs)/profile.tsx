@@ -455,7 +455,7 @@ function ProfileContent({ session, currentUser }: { session: MobileSession; curr
 
           {feedback}
           <PrimaryButton disabled={profileMutation.isPending} onPress={submitProfile}>{profileMutation.isPending ? 'Guardando…' : 'Guardar ciclo'}</PrimaryButton>
-          {displayUser.trackCycle ? <PrimaryButton variant="secondary" onPress={() => { setPanel(null); router.push('/cycle'); }}>Abrir calendario del ciclo</PrimaryButton> : null}
+          {displayUser.trackCycle ? <PrimaryButton variant="secondary" onPress={() => { setPanel(null); router.navigate({ pathname: '/progress', params: { section: 'calendar', request: String(Date.now()) } }); }}>Abrir calendario del ciclo</PrimaryButton> : null}
         </> : null}
         {panel === 'preferences' ? <>
           <PrimaryButton variant="ghost" onPress={() => setPanel('details')}>Volver a ajustes</PrimaryButton>

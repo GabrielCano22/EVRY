@@ -2,6 +2,9 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react-nativ
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import ProgressScreen from '../../app/(tabs)/progress';
 
+let mockCalendarParams: { section?: string; request?: string } = {};
+jest.mock('expo-router', () => ({ useLocalSearchParams: () => mockCalendarParams }));
+
 jest.mock('../auth/session-store', () => ({
   useSessionStore: (selector: (state: unknown) => unknown) => selector({
     session: { userId: 'offline-user', version: 1 }, user: { biologicalSex: 'MALE', trackCycle: false },
@@ -45,4 +48,19 @@ it('opens a private measurements section without requiring a network connection'
     expect(screen.getByText(/solo en este dispositivo/i)).toBeTruthy();
     expect(screen.queryByText('No pudimos cargar el progreso.')).toBeNull();
   } finally { await cleanup(); client.clear(); }
+}, process.platform === 'win32' && !process.env.CI ? 60_000 : 10_000);
+
+it('opens the Calendar section for repeated requests from Profile', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  const page = () => <QueryClientProvider client={client}><ProgressScreen /></QueryClientProvider>;
+  mockCalendarParams = { section: 'calendar', request: 'first' };
+  try {
+    const view = await render(page());
+    expect(screen.getByRole('tab', { name: 'Calendario' })).toHaveProp('accessibilityState', { selected: true });
+    await fireEvent.press(screen.getByRole('tab', { name: /Estad.sticas/ }));
+    expect(screen.queryByText('Calendario de actividad')).toBeNull();
+    mockCalendarParams = { section: 'calendar', request: 'second' };
+    await view.rerender(page());
+    expect(screen.getByText('Calendario de actividad')).toBeTruthy();
+  } finally { mockCalendarParams = {}; await cleanup(); client.clear(); }
 }, process.platform === 'win32' && !process.env.CI ? 60_000 : 10_000);
